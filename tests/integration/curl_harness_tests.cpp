@@ -269,6 +269,7 @@ TEST_CASE("production SSE errors preserve safe provider correlation") {
   REQUIRE_FALSE(completion);
   CHECK(completion.error().category == scry::ErrorCategory::network);
   CHECK(completion.error().retryable);
+  CHECK(completion.error().message == "Anthropic stream returned an error");
   CHECK(completion.error().provider_detail == "anthropic:overloaded_error");
   CHECK(completion.error().provider_request_id == "req-body");
   CHECK(completion.error().message.find("private-provider-message") ==
@@ -276,6 +277,40 @@ TEST_CASE("production SSE errors preserve safe provider correlation") {
   CHECK(completion.error().turn_id.has_value());
   CHECK(completion.error().attempt == 1);
   CHECK(fixture.conversation.empty());
+}
+
+TEST_CASE("mid-stream Curl errors preserve actionable inner diagnostics") {
+  SECTION("oversized SSE event reports the SSE byte limit diagnostic") {
+    auto config = curl_config();
+    config.limits.max_sse_event_bytes = 64;
+    const std::string oversized_event =
+        "event: content_block_delta\ndata: " + std::string(128, 'x') + "\n\n";
+    auto fixture = make_harness_fixture(config, {scripted_response(oversized_event)});
+
+    const auto completion =
+        fixture.harness.send_and_wait(fixture.conversation, "Exceed SSE limit");
+
+    REQUIRE_FALSE(completion);
+    CHECK(completion.error().category == scry::ErrorCategory::resource_limit);
+    CHECK(completion.error().message == "SSE event exceeds the configured byte limit");
+    CHECK(fixture.conversation.empty());
+  }
+
+  SECTION("malformed JSON SSE chunk reports the codec parse diagnostic") {
+    constexpr auto malformed_stream =
+        std::string_view{"event: message_start\ndata: {not valid json\n\n"};
+    auto fixture =
+        make_harness_fixture(curl_config(), {scripted_response(malformed_stream)});
+
+    const auto completion =
+        fixture.harness.send_and_wait(fixture.conversation, "Send malformed SSE");
+
+    REQUIRE_FALSE(completion);
+    CHECK(completion.error().category == scry::ErrorCategory::protocol);
+    CHECK(completion.error().message.starts_with("Anthropic SSE data:"));
+    CHECK(completion.error().message.find("not valid json") == std::string::npos);
+    CHECK(fixture.conversation.empty());
+  }
 }
 
 TEST_CASE(

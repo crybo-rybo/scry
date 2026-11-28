@@ -262,13 +262,34 @@ TEST_CASE("curl transport enforces streamed response size before each sink call"
   CHECK(body.size() <= bounded_request.limits.max_response_bytes);
 }
 
-TEST_CASE("curl transport sanitizes response consumer errors") {
+TEST_CASE("curl transport preserves consumer error message and sanitizes provider "
+          "detail") {
   const auto server = serve({.body_chunks = {"body"}});
   BodyChunkSink sink{[](std::string_view) -> scry::Status {
     return std::unexpected(scry::Error{
         .category = ErrorCategory::resource_limit,
         .retryable = true,
-        .message = "response-body-never-log",
+        .message = "SSE event exceeds the configured byte limit",
+        .provider_detail = "api-key-never-log",
+    });
+  }};
+
+  const auto result = perform_with(request(server.url()), sink);
+
+  REQUIRE_FALSE(result);
+  CHECK(result.error().category == ErrorCategory::resource_limit);
+  CHECK(result.error().retryable);
+  CHECK(result.error().message == "SSE event exceeds the configured byte limit");
+  CHECK(result.error().provider_detail.empty());
+}
+
+TEST_CASE("curl transport falls back when response consumer error message is empty") {
+  const auto server = serve({.body_chunks = {"body"}});
+  BodyChunkSink sink{[](std::string_view) -> scry::Status {
+    return std::unexpected(scry::Error{
+        .category = ErrorCategory::resource_limit,
+        .retryable = true,
+        .message = "",
         .provider_detail = "api-key-never-log",
     });
   }};
@@ -505,7 +526,7 @@ TEST_CASE("curl transport preserves provider-neutral sanitized error detail") {
     return std::unexpected(scry::Error{
         .category = ErrorCategory::network,
         .retryable = true,
-        .message = "private provider message",
+        .message = "Anthropic stream returned an error",
         .provider_detail = "anthropic:overloaded_error",
         .provider_request_id = "body-request",
     });
@@ -514,7 +535,7 @@ TEST_CASE("curl transport preserves provider-neutral sanitized error detail") {
   const auto result = perform_with(request(server.url()), sink);
 
   REQUIRE_FALSE(result);
-  CHECK(result.error().message == "response consumer rejected response data");
+  CHECK(result.error().message == "Anthropic stream returned an error");
   CHECK(result.error().provider_detail == "anthropic:overloaded_error");
   CHECK(result.error().provider_request_id == "body-request");
   // An in-stream provider failure carries the 200 status it arrived on.
