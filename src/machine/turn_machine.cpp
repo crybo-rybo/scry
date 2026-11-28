@@ -344,6 +344,10 @@ TransitionResult TurnMachine::finish_tool_round(AwaitingToolState& awaiting,
   auto& request = mutable_request();
   request.messages.push_back(std::move(awaiting.assistant));
   request.messages.push_back(std::move(results));
+  if (answer_tool_.empty() && tool_policy_.max_tool_calls &&
+      tool_call_count_ >= *tool_policy_.max_tool_calls) {
+    request.disable_tools = true;
+  }
   return start_request(observed_at);
 }
 

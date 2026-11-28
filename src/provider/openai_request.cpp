@@ -62,8 +62,8 @@ struct[[= scrydantic::skip_null]] OpenAiBody {
   std::string_view model;
   std::vector<OpenAiMessage> messages;
   std::optional<std::vector<OpenAiTool>> tools;
-  // "required" makes the model call one of the offered tools; a typed turn sends
-  // it so the model answers through its response tool.
+  // "required" makes the model call one of the offered tools on a typed turn;
+  // "none" disables further calls once an untyped turn spends its call budget.
   std::optional<std::string_view> tool_choice;
   std::optional<scrydantic::Json> temperature;
   std::optional<scrydantic::Json> top_p;
@@ -287,13 +287,18 @@ encode_messages(const ModelRequest& request, JoinedText& joined) {
     return std::unexpected(std::move(tools.error()));
   }
 
+  const auto has_tools = tools->has_value() && !(*tools)->empty();
+  const auto tool_choice = request.response_tool
+                               ? std::optional<std::string_view>{"required"}
+                               : (has_tools && request.disable_tools
+                                      ? std::optional<std::string_view>{"none"}
+                                      : std::nullopt);
   const auto& sampling = request.sampling;
   const OpenAiBody body{
       .model = config.model,
       .messages = std::move(*messages),
       .tools = std::move(*tools),
-      .tool_choice = request.response_tool ? std::optional<std::string_view>{"required"}
-                                           : std::nullopt,
+      .tool_choice = tool_choice,
       .temperature = sampling.temperature.transform(canonical_json_number),
       .top_p = sampling.top_p.transform(canonical_json_number),
       .max_tokens = sampling.max_tokens,

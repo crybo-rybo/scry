@@ -46,6 +46,10 @@ struct ModelRequest {
   // offer it after the registered tools and require the model to call a tool;
   // a null one leaves the request exactly as it would be without the feature.
   std::shared_ptr<const ToolDefinition> response_tool{};
+  // Disables further tool calls on the wire once an untyped turn exhausts its
+  // per-turn tool-call budget. Ignored when no tools are offered or when
+  // response_tool is set.
+  bool disable_tools{false};
   SamplingConfig sampling{};
 
   [[nodiscard]] std::size_t message_count() const noexcept {

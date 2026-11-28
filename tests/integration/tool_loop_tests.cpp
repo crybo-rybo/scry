@@ -621,12 +621,93 @@ TEST_CASE("the per-turn call limit counts across rounds and admits exactly its b
 
   const auto recorded = server.requests();
   REQUIRE(recorded.size() == 3);
+  CHECK(recorded[0].body.find("tool_choice") == std::string::npos);
+  // Round 1 spent the whole budget, so follow-up requests disable tools on the
+  // wire while keeping the tool declarations intact for conversation history.
+  CHECK(recorded[1].body.find(R"("tool_choice":{"type":"none"})") != std::string::npos);
+  CHECK(recorded[1].body.find(R"("tools":[)") != std::string::npos);
   CHECK(recorded[1].body.find("tool call limit for this turn reached") ==
         std::string::npos);
+  // The scripted server ignored tool_choice none, so the runtime backstop refused
+  // the third call and the next follow-up still disables tools on the wire.
+  CHECK(recorded[2].body.find(R"("tool_choice":{"type":"none"})") != std::string::npos);
+  CHECK(recorded[2].body.find(R"("tools":[)") != std::string::npos);
   CHECK(
       recorded[2].body.find(
           R"({\"error\":\"tool call limit for this turn reached; respond without calling tools\"})") !=
       std::string::npos);
+}
+
+TEST_CASE("follow-up requests disable tools on the wire once max_tool_calls_per_turn "
+          "is reached") {
+  SECTION("Anthropic sends tool_choice none after the budget is exhausted") {
+    auto config = test_config();
+    config.max_tool_calls_per_turn = 2;
+    const auto first_round = anthropic_tool_stream(
+        {{.id = "call-a", .name = "first_tool", .arguments = R"({"ordinal":1})"}},
+        "msg_first");
+    const auto second_round = anthropic_tool_stream(
+        {{.id = "call-b", .name = "first_tool", .arguments = R"({"ordinal":2})"}},
+        "msg_second");
+    auto fixture = make_harness_fixture(
+        std::move(config), {scripted_response(first_round, "first-round-request"),
+                            scripted_response(second_round, "second-round-request"),
+                            scripted_response(final_stream, "final-request")});
+    REQUIRE(fixture.harness.tools().add_dynamic(ordinal_tool_definition("first_tool"),
+                                                static_handler(R"({"ok":true})")));
+
+    const auto completion =
+        fixture.harness.send_and_wait(fixture.conversation, "Use the tool twice");
+    REQUIRE(completion);
+    CHECK(completion->text == "all done");
+    CHECK(completion->tool_call_count == 2);
+    CHECK(completion->rejected_tool_call_count == 0);
+
+    const auto recorded = fixture.server.requests();
+    REQUIRE(recorded.size() == 3);
+    CHECK(recorded[0].body.find("tool_choice") == std::string::npos);
+    // Still under budget (1 of 2) after round 1.
+    CHECK(recorded[1].body.find("tool_choice") == std::string::npos);
+    // Budget exhausted (2 of 2) after round 2.
+    CHECK(recorded[2].body.find(R"("tool_choice":{"type":"none"})") !=
+          std::string::npos);
+    CHECK(recorded[2].body.find(R"("tools":[)") != std::string::npos);
+  }
+
+  SECTION("OpenAI-compatible sends tool_choice none after the budget is exhausted") {
+    auto config = test_config();
+    config.dialect = scry::ProviderDialect::openai_compatible;
+    config.max_tool_calls_per_turn = 2;
+    const auto first_round = openai_tool_stream(
+        {{.id = "call-a", .name = "first_tool", .arguments = R"({"ordinal":1})"}},
+        "chatcmpl-first");
+    const auto second_round = openai_tool_stream(
+        {{.id = "call-b", .name = "first_tool", .arguments = R"({"ordinal":2})"}},
+        "chatcmpl-second");
+    const auto openai_final = openai_text_stream("all done", "chatcmpl-final");
+    auto fixture = make_harness_fixture(
+        std::move(config), {scripted_response(first_round, "first-round-request"),
+                            scripted_response(second_round, "second-round-request"),
+                            scripted_response(openai_final, "final-request")});
+    REQUIRE(fixture.harness.tools().add_dynamic(ordinal_tool_definition("first_tool"),
+                                                static_handler(R"({"ok":true})")));
+
+    const auto completion =
+        fixture.harness.send_and_wait(fixture.conversation, "Use the tool twice");
+    REQUIRE(completion);
+    CHECK(completion->text == "all done");
+    CHECK(completion->tool_call_count == 2);
+    CHECK(completion->rejected_tool_call_count == 0);
+
+    const auto recorded = fixture.server.requests();
+    REQUIRE(recorded.size() == 3);
+    CHECK(recorded[0].body.find("tool_choice") == std::string::npos);
+    // Still under budget (1 of 2) after round 1.
+    CHECK(recorded[1].body.find("tool_choice") == std::string::npos);
+    // Budget exhausted (2 of 2) after round 2.
+    CHECK(recorded[2].body.find(R"("tool_choice":"none")") != std::string::npos);
+    CHECK(recorded[2].body.find(R"("tools":[)") != std::string::npos);
+  }
 }
 
 TEST_CASE("an admission hook's refusal text reaches the model on the wire") {

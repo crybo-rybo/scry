@@ -206,6 +206,65 @@ TEST_CASE("request encoders offer a response tool last and require a tool call")
       R"({"function":{"description":"Give the \"final\" answer","name":"respond","parameters":{"type":"object"}},"type":"function"})");
 }
 
+TEST_CASE("request encoders emit tool_choice none only when tools are offered on an "
+          "untyped turn") {
+  SECTION("untyped request with tools disables further calls while keeping tools") {
+    auto request = tool_history_request();
+    request.disable_tools = true;
+
+    const auto anthropic = json_view(encoded_body(anthropic_config(), request));
+    REQUIRE(anthropic.find("tool_choice"));
+    CHECK(anthropic.find("tool_choice")->to_json().text == R"({"type":"none"})");
+    REQUIRE(anthropic.find("tools"));
+    CHECK(anthropic.find("tools")->size() == 2);
+
+    const auto openai = json_view(encoded_body(openai_config(), request));
+    REQUIRE(openai.find("tool_choice"));
+    CHECK(openai.find("tool_choice")->to_json().text == R"("none")");
+    REQUIRE(openai.find("tools"));
+    CHECK(openai.find("tools")->size() == 2);
+  }
+
+  SECTION("request without tools omits tool_choice even when disabled") {
+    for (const auto& empty_schema :
+         {SchemaSnapshot{}, std::make_shared<const std::vector<ToolDefinition>>()}) {
+      const ModelRequest request{
+          .messages = {Message{.role = Role::user,
+                               .content = {TextBlock{.text = "hello"}}}},
+          .tools = empty_schema,
+          .disable_tools = true,
+          .sampling = SamplingConfig{.max_tokens = 16},
+      };
+
+      const auto anthropic = json_view(encoded_body(anthropic_config(), request));
+      CHECK_FALSE(anthropic.find("tools"));
+      CHECK_FALSE(anthropic.find("tool_choice"));
+
+      const auto openai = json_view(encoded_body(openai_config(), request));
+      CHECK_FALSE(openai.find("tools"));
+      CHECK_FALSE(openai.find("tool_choice"));
+    }
+  }
+
+  SECTION("typed request keeps required tool choice even when disable_tools is set") {
+    auto request = tool_history_request();
+    request.disable_tools = true;
+    request.response_tool = std::make_shared<const ToolDefinition>(ToolDefinition{
+        .name = "respond",
+        .description = "Give the answer",
+        .input_schema = scrydantic::Json{.text = R"({"type":"object"})"},
+    });
+
+    const auto anthropic = json_view(encoded_body(anthropic_config(), request));
+    REQUIRE(anthropic.find("tool_choice"));
+    CHECK(anthropic.find("tool_choice")->to_json().text == R"({"type":"any"})");
+
+    const auto openai = json_view(encoded_body(openai_config(), request));
+    REQUIRE(openai.find("tool_choice"));
+    CHECK(openai.find("tool_choice")->to_json().text == R"("required")");
+  }
+}
+
 namespace {
 
 // A payload placed where each adapter embeds one, so the rejection contract can

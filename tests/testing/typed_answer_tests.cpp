@@ -433,9 +433,43 @@ TEST_CASE("the per-turn call limit tells a typed turn to finish on its response 
   CHECK(contains(requests[0].body, "exactly once, on its own"));
   const auto& follow_up = requests[1].body;
   CHECK(contains(follow_up, R"("tool_choice":"required")"));
+  CHECK_FALSE(contains(follow_up, R"("tool_choice":"none")"));
   CHECK(contains(follow_up, "tool call limit for this turn reached; call verdict on "
                             "its own with your final answer"));
   CHECK_FALSE(contains(follow_up, "respond without calling tools"));
+}
+
+TEST_CASE("Anthropic typed turns past max_tool_calls_per_turn keep tool_choice any") {
+  auto server = unwrap(ScriptedServer::create());
+  server.enqueue(scripted(scry::testing::anthropic_tool_stream(
+      {
+          {.id = "toolu_first", .name = "lookup", .arguments = R"({"topic":"moon"})"},
+          {.id = "toolu_second", .name = "lookup", .arguments = R"({"topic":"rock"})"},
+      },
+      "msg_tools")));
+  server.enqueue(scripted(scry::testing::anthropic_tool_stream(
+      {respond("toolu_answer", valid_answer)}, "msg_answer")));
+  scry::ToolRegistry tools;
+  REQUIRE(tools.add<LookupArguments>(
+      {.name = "lookup", .description = "Look a topic up"},
+      [](LookupArguments arguments) { return "notes on " + arguments.topic; }));
+  auto config = anthropic_config(server);
+  config.max_tool_calls_per_turn = 1;
+  auto harness = unwrap(scry::Harness::create(config, std::move(tools)));
+  auto conversation = unwrap(scry::Conversation::create());
+
+  const auto answered =
+      unwrap(harness.ask<Verdict>(conversation, "Is the moon made of cheese?"));
+
+  CHECK(answered.value.reason == "It is rock.");
+  CHECK(answered.completion.rejected_tool_call_count == 1);
+  const auto requests = server.requests();
+  REQUIRE(requests.size() == 2);
+  const auto& follow_up = requests[1].body;
+  CHECK(contains(follow_up, R"("tool_choice":{"type":"any"})"));
+  CHECK_FALSE(contains(follow_up, R"("tool_choice":{"type":"none"})"));
+  CHECK(contains(follow_up, "tool call limit for this turn reached; call respond on "
+                            "its own with your final answer"));
 }
 
 TEST_CASE("send_structured rejects a response format that cannot be offered") {

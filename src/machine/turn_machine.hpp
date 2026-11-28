@@ -174,6 +174,7 @@ struct TransitionResult {
 // Conversation byte limit leaves after the user message, the rest from Config.
 struct ToolLoopPolicy {
   std::uint32_t max_rounds{};
+  std::optional<std::uint32_t> max_tool_calls{};
   std::size_t max_argument_bytes{};
   std::size_t max_exchange_bytes{std::numeric_limits<std::size_t>::max()};
   ToolRoundLimitPolicy limit_policy{ToolRoundLimitPolicy::fail};
