@@ -65,7 +65,7 @@ struct[[= scrydantic::skip_null]] OpenAiBody {
   // "required" makes the model call one of the offered tools; a typed turn sends
   // it so the model answers through its response tool.
   std::optional<std::string_view> tool_choice;
-  scrydantic::Json temperature;
+  std::optional<scrydantic::Json> temperature;
   std::optional<scrydantic::Json> top_p;
   std::optional<std::uint32_t> max_tokens;
   std::optional<std::uint32_t> seed;
@@ -294,7 +294,7 @@ encode_messages(const ModelRequest& request, JoinedText& joined) {
       .tools = std::move(*tools),
       .tool_choice = request.response_tool ? std::optional<std::string_view>{"required"}
                                            : std::nullopt,
-      .temperature = canonical_json_number(sampling.temperature),
+      .temperature = sampling.temperature.transform(canonical_json_number),
       .top_p = sampling.top_p.transform(canonical_json_number),
       .max_tokens = sampling.max_tokens,
       .seed = sampling.seed,

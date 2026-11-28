@@ -43,8 +43,13 @@ enum class ToolRoundLimitPolicy : std::uint8_t {
 ///
 /// Values are validated by Harness::create() for the selected provider dialect.
 struct SamplingConfig {
-  /// Sampling temperature.
-  double temperature{1.0};
+  /// Optional sampling temperature.
+  ///
+  /// When unset, the field is omitted from provider requests so the provider,
+  /// server, or model default applies. When set, its valid range is dialect-specific:
+  /// `[0, 1]` for the Anthropic dialect and `[0, 2]` for the OpenAI-compatible
+  /// dialect.
+  std::optional<double> temperature{};
   /// Optional nucleus-sampling probability.
   std::optional<double> top_p{};
   /// Optional maximum number of output tokens requested from the provider.

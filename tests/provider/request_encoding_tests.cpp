@@ -4,6 +4,7 @@
 
 #include <catch2/catch_test_macros.hpp>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -137,11 +138,48 @@ TEST_CASE("request encoders omit the options a request leaves unset") {
   CHECK(
       canonical(encoded_body(anthropic_config(), request)) ==
       canonical(
-          R"({"max_tokens":16,"messages":[{"content":[{"text":"","type":"text"}],"role":"user"}],"model":"claude-test","stream":true,"temperature":1})"));
+          R"({"max_tokens":16,"messages":[{"content":[{"text":"","type":"text"}],"role":"user"}],"model":"claude-test","stream":true})"));
   CHECK(
       canonical(encoded_body(openai_config(), request)) ==
       canonical(
-          R"({"max_tokens":16,"messages":[{"content":"","role":"user"}],"model":"chat-model","stream":true,"stream_options":{"include_usage":true},"temperature":1})"));
+          R"({"max_tokens":16,"messages":[{"content":"","role":"user"}],"model":"chat-model","stream":true,"stream_options":{"include_usage":true}})"));
+}
+
+TEST_CASE("request encoders serialize temperature canonically when set and omit it "
+          "when unset") {
+  auto make_request = [](const std::optional<double> temperature) {
+    return ModelRequest{
+        .messages = {Message{.role = Role::user, .content = {TextBlock{.text = "hi"}}}},
+        .sampling = SamplingConfig{.temperature = temperature, .max_tokens = 16},
+    };
+  };
+
+  for (const auto& config : {anthropic_config(), openai_config()}) {
+    INFO(config.model);
+    CHECK_FALSE(json_view(encoded_body(config, make_request(std::nullopt)))
+                    .find("temperature")
+                    .has_value());
+    for (const auto& [value, expected] : {std::pair{0.0, std::string_view{"0"}},
+                                          std::pair{0.25, std::string_view{"0.25"}},
+                                          std::pair{1.0, std::string_view{"1"}}}) {
+      const auto body = encoded_body(config, make_request(value));
+      const auto field = json_view(body).find("temperature");
+      REQUIRE(field);
+      CHECK(field->to_json().text == expected);
+      CHECK(body.find(std::string{R"("temperature":)"} + std::string{expected}) !=
+            std::string::npos);
+    }
+  }
+
+  for (const auto& [value, expected] : {std::pair{1.5, std::string_view{"1.5"}},
+                                        std::pair{2.0, std::string_view{"2"}}}) {
+    const auto body = encoded_body(openai_config(), make_request(value));
+    const auto field = json_view(body).find("temperature");
+    REQUIRE(field);
+    CHECK(field->to_json().text == expected);
+    CHECK(body.find(std::string{R"("temperature":)"} + std::string{expected}) !=
+          std::string::npos);
+  }
 }
 
 // A typed turn's request, which the goldens above do not carry.

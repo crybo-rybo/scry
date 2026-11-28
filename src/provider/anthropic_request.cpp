@@ -62,7 +62,7 @@ struct[[= scrydantic::skip_null]] AnthropicBody {
   std::vector<AnthropicMessage> messages;
   std::optional<std::vector<AnthropicTool>> tools;
   std::optional<AnthropicToolChoice> tool_choice;
-  scrydantic::Json temperature;
+  std::optional<scrydantic::Json> temperature;
   std::optional<scrydantic::Json> top_p;
   bool stream;
 };
@@ -184,7 +184,7 @@ encode_messages(const ModelRequest& request) {
       .tool_choice = request.response_tool
                          ? std::optional<AnthropicToolChoice>{{.type = "any"}}
                          : std::nullopt,
-      .temperature = canonical_json_number(sampling.temperature),
+      .temperature = sampling.temperature.transform(canonical_json_number),
       .top_p = sampling.top_p.transform(canonical_json_number),
       .stream = true,
   };

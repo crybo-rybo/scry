@@ -101,6 +101,12 @@ TEST_CASE("configuration accepts every valid shape") {
       with([](Config& c) { c.max_tool_calls_per_turn = 1; }),
       // An unset total transfer bound is the default.
       with([](Config& c) { c.timeouts.transfer = {}; }),
+      // Unset temperature is the default for both dialects; valid bounds are accepted.
+      with([](Config& c) { c.sampling.temperature.reset(); }),
+      with([](Config& c) { c.sampling.temperature = 0.0; }),
+      with([](Config& c) { c.sampling.temperature = 1.0; }),
+      with([](Config& c) { c.sampling.temperature.reset(); }, openai_config()),
+      with([](Config& c) { c.sampling.temperature = 0.0; }, openai_config()),
       // OpenAI-compatible local servers need no auth and take wider sampling bounds.
       with(
           [](Config& c) {
@@ -192,6 +198,9 @@ TEST_CASE("configuration rejects each invalid field with its own message") {
       // OpenAI-compatible sampling.
       {"OpenAI temperature NaN",
        with([](Config& c) { c.sampling.temperature = not_a_number; }, openai_config()),
+       openai_temperature},
+      {"OpenAI temperature infinite",
+       with([](Config& c) { c.sampling.temperature = infinite; }, openai_config()),
        openai_temperature},
       {"OpenAI temperature negative",
        with([](Config& c) { c.sampling.temperature = -0.01; }, openai_config()),
