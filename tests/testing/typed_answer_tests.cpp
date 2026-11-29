@@ -40,8 +40,7 @@ std::size_t reason_checks = 0;
   if (reason == "It is rock.") {
     return {};
   }
-  return std::unexpected(
-      scrydantic::rejection("must cite the almanac", "no almanac entry matches"));
+  return scrydantic::fail("must cite the almanac", "no almanac entry matches");
 }
 
 // A Verdict whose reason a validator checks and whose confidence is bounded.

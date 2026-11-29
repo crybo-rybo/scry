@@ -131,7 +131,45 @@ static_assert(requires(scry::Harness& harness, scry::Conversation& conversation,
   {
     registry.add(contract::Toolbox{}, {.coerce_scalars = true})
   } -> std::same_as<scry::Status>;
+  { registry.add(scrydantic::BoundTool<>{}) } -> std::same_as<scry::Status>;
+  {
+    registry.add(std::vector<scrydantic::BoundTool<>>{})
+  } -> std::same_as<scry::Status>;
+  {
+    registry.add(scrydantic::BoundTool<scry::ToolCallContext>{})
+  } -> std::same_as<scry::Status>;
+  {
+    registry.add(std::vector<scrydantic::BoundTool<scry::ToolCallContext>>{})
+  } -> std::same_as<scry::Status>;
+  { registry.add(scrydantic::ToolSet<>{}) } -> std::same_as<scry::Status>;
+  {
+    registry.add(scrydantic::ToolSet<scry::ToolCallContext>{})
+  } -> std::same_as<scry::Status>;
 });
+
+// Pre-bound tools for an unrelated context type must not match add() or fall
+// through to the owned-toolbox overload.
+template <typename Arg>
+concept registry_accepts_add =
+    requires(scry::ToolRegistry& registry, Arg arg) { registry.add(std::move(arg)); };
+static_assert(!registry_accepts_add<scrydantic::BoundTool<int>>);
+static_assert(!registry_accepts_add<std::vector<scrydantic::BoundTool<int>>>);
+static_assert(!registry_accepts_add<scrydantic::ToolSet<int>>);
+
+// Pre-bound tools are adopted, never copied: an lvalue or a const one matches only
+// the deleted overload that tells the caller to std::move it in.
+template <typename Arg>
+concept registry_accepts_add_lvalue =
+    requires(scry::ToolRegistry& registry, Arg& arg) { registry.add(arg); };
+static_assert(!registry_accepts_add_lvalue<scrydantic::BoundTool<>>);
+static_assert(!registry_accepts_add_lvalue<const scrydantic::BoundTool<>>);
+static_assert(!registry_accepts_add_lvalue<std::vector<scrydantic::BoundTool<>>>);
+static_assert(!registry_accepts_add_lvalue<scrydantic::ToolSet<>>);
+static_assert(
+    !registry_accepts_add_lvalue<scrydantic::BoundTool<scry::ToolCallContext>>);
+static_assert(!registry_accepts_add_lvalue<
+              std::vector<scrydantic::BoundTool<scry::ToolCallContext>>>);
+static_assert(!registry_accepts_add_lvalue<scrydantic::ToolSet<scry::ToolCallContext>>);
 
 // The structured sends have their own names, so `{}` as the third argument of
 // send() names the callbacks and is not ambiguous.

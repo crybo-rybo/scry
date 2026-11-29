@@ -106,8 +106,8 @@ TEST_CASE("a handler refusal reaches the model in the OpenAI tool message") {
   REQUIRE(fixture.harness.tools().add<MoveArguments>(
       {.name = "move", .description = "Move the player one square"},
       [](MoveArguments) -> scrydantic::Result<MoveResult> {
-        return std::unexpected(scrydantic::tool_error("a wall blocks the way north",
-                                                      "secret application message"));
+        return scrydantic::fail("a wall blocks the way north",
+                                "secret application message");
       }));
 
   REQUIRE(fixture.harness.send_and_wait(fixture.conversation, "Move north."));

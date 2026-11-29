@@ -56,8 +56,7 @@ struct BoundedOrdinal {
   if (ordinal % 2 != 0) {
     return {};
   }
-  return std::unexpected(
-      scrydantic::rejection("must be odd", "even ordinals are reserved"));
+  return scrydantic::fail("must be odd", "even ordinals are reserved");
 }
 
 struct CheckedOrdinal {
