@@ -6,6 +6,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <scry/error.hpp>
 #include <scry/message.hpp>
 #include <scrydantic/annotations.hpp>
@@ -135,8 +136,9 @@ template <typename Type>
     return std::unexpected(
         invalid_document("Tool-call block field 'name' must not be empty"));
   }
-  // Decoded arguments are canonical text, and encoding validates the stored text
-  // as it splices it, so the first byte is all that is left to check.
+  // Decoded arguments are valid JSON slices from the parsed document, and
+  // encoding validates the stored text as it splices it, so the first byte is
+  // all that is left to check.
   if (!detail::json_root_is_object(block.arguments.text)) {
     return std::unexpected(
         invalid_document("Tool-call block field 'arguments' must be an object"));
@@ -172,6 +174,38 @@ template <typename Type>
     }
   }
   return {};
+}
+
+// Scrydantic decodes Json members verbatim from their source slice, while the
+// committed message model guarantees canonical JSON for tool arguments and
+// results. Rewrite those fields from the already-parsed view without re-parsing,
+// touching the view only for messages and blocks that carry a JSON payload.
+void canonicalize_json_payloads(const scrydantic::JsonView& root,
+                                std::vector<Message>& messages) {
+  std::optional<scrydantic::JsonView> values{};
+  for (std::size_t message_index = 0; message_index < messages.size();
+       ++message_index) {
+    auto& blocks = messages[message_index].content;
+    std::optional<scrydantic::JsonView> content{};
+    for (std::size_t block_index = 0; block_index < blocks.size(); ++block_index) {
+      if (std::holds_alternative<TextBlock>(blocks[block_index])) {
+        continue;
+      }
+      if (!values) {
+        values = root.find("messages");
+      }
+      if (!content) {
+        content = values->at(message_index)->find("content");
+      }
+      const auto block_view = *content->at(block_index);
+      if (auto* call = std::get_if<ToolCallBlock>(&blocks[block_index])) {
+        call->arguments = block_view.find("arguments")->to_json();
+      } else {
+        std::get<ToolResultBlock>(blocks[block_index]).result =
+            block_view.find("result")->to_json();
+      }
+    }
+  }
 }
 
 } // namespace
@@ -218,6 +252,7 @@ Result<Conversation> Conversation::from_json(const scrydantic::Json& json) {
   if (auto status = validate_messages(document->messages); !status) {
     return std::unexpected(std::move(status.error()));
   }
+  canonicalize_json_payloads(*root, document->messages);
 
   auto impl = std::make_shared<Impl>();
   impl->config.system_prompt = std::move(document->system_prompt);
