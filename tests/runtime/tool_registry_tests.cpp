@@ -108,7 +108,7 @@ TEST_CASE("tool registration argument failures report invalid_argument") {
   CHECK(empty_name.error().category == scry::ErrorCategory::invalid_argument);
   CHECK(empty_name.error().message == "tool name must not be empty");
 
-  // An empty plain handler adapts to an empty contextual one rather than to a
+  // An empty dynamic handler adapts to an empty dispatched one rather than to a
   // wrapper that would throw on the first call, so both spellings are rejected
   // at registration.
   auto empty_handler = registry.add_dynamic(definition(), scry::ToolHandler{});

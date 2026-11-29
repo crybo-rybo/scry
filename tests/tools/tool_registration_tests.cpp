@@ -3,6 +3,8 @@
 #include <catch2/catch_test_macros.hpp>
 #include <cstdint>
 #include <memory>
+#include <optional>
+#include <scry/response_format.hpp>
 #include <scry/tool_registry.hpp>
 #include <string>
 #include <string_view>
@@ -194,6 +196,135 @@ struct Unrelated {
   }
 };
 
+[[nodiscard]] inline scrydantic::Status check_even(const std::int32_t& value) {
+  if (value % 2 == 0) {
+    return {};
+  }
+  return std::unexpected(scrydantic::rejection("must be even"));
+}
+
+struct CoercedArguments {
+  [[ = scrydantic::range{.min = 1, .max = 10},
+     = scrydantic::check<&check_even> ]] std::int32_t count{};
+  bool enabled{};
+  std::vector<std::int32_t> values{};
+  Position target{};
+};
+
+struct CoercedSummary {
+  std::int32_t total{};
+  bool enabled{};
+};
+
+[[nodiscard]] inline CoercedSummary summarize(const CoercedArguments& arguments) {
+  std::int32_t sum = arguments.count + arguments.target.x + arguments.target.y;
+  for (const std::int32_t value : arguments.values) {
+    sum += value;
+  }
+  return {.total = sum, .enabled = arguments.enabled};
+}
+
+namespace coerced_tools {
+
+[[= scrydantic::tool{"Summarize coerced parameters"}]] inline CoercedSummary
+    summarize_params([[
+                       = scrydantic::range{.min = 1, .max = 10},
+                       = scrydantic::check<&check_even>
+                     ]] std::int32_t count,
+                     bool enabled, std::vector<std::int32_t> values, Position target) {
+  return summarize({
+      .count = count,
+      .enabled = enabled,
+      .values = std::move(values),
+      .target = target,
+  });
+}
+
+} // namespace coerced_tools
+
+struct CoercedToolbox {
+  std::int32_t bias{};
+
+  [[= scrydantic::tool{"Summarize with toolbox bias"}]] CoercedSummary
+      summarize_member(CoercedArguments arguments) const {
+    auto result = summarize(arguments);
+    result.total += bias;
+    return result;
+  }
+};
+
+struct Interval {
+  std::int32_t low{};
+  std::int32_t high{};
+
+  [[= scrydantic::validator]] scrydantic::Status ordered() const {
+    if (low <= high) {
+      return {};
+    }
+    return scrydantic::fail("must have low at most high", "inverted interval bounds");
+  }
+};
+
+namespace ranges {
+
+[[= scrydantic::tool{"Compute the span of an interval"}]] inline std::int32_t
+    span(Interval interval) {
+  return interval.high - interval.low;
+}
+
+} // namespace ranges
+
+struct[[= scrydantic::transparent]] Port {
+  [[= scrydantic::range{.min = 1, .max = 65535}]] std::uint16_t value{};
+};
+
+struct Endpoint {
+  std::string host;
+  Port port{.value = 8080};
+};
+
+namespace network {
+
+[[= scrydantic::tool{"Echo a port"}]] inline Port echo_port(Port port) { return port; }
+
+[[= scrydantic::tool{"Connect to an endpoint"}]] inline Port
+    connect(Endpoint endpoint) {
+  if (endpoint.host == "invalid-return") {
+    return Port{.value = 0};
+  }
+  return endpoint.port;
+}
+
+} // namespace network
+
+enum class[[
+  = scrydantic::description{"Severity level"}, = scrydantic::deprecated
+]] AlertLevel : std::uint8_t {
+  info,
+  warn,
+};
+
+struct[[
+  = scrydantic::transparent, = scrydantic::description{"RFC 3339 timestamp"},
+  = scrydantic::format{"date-time"}
+]] Timestamp {
+  std::string value;
+};
+
+struct[[
+  = scrydantic::description{"Timestamped alert payload"}, = scrydantic::deprecated
+]] AlertReport {
+  Timestamp recorded_at;
+  AlertLevel level{AlertLevel::info};
+};
+
+namespace alerts {
+
+[[= scrydantic::tool{"Record an alert"}]] inline void record_alert(AlertReport report) {
+  static_cast<void>(report);
+}
+
+} // namespace alerts
 } // namespace registration
 
 namespace {
@@ -428,4 +559,224 @@ TEST_CASE("explicit object parameters bind the toolbox, not an argument") {
   result = call(registry, "read", "{}");
   REQUIRE(result);
   CHECK(result->text == "11");
+}
+
+TEST_CASE("reflected ToolRegistry::add overloads honor DecodeOptions without changing "
+          "schemas") {
+  constexpr std::string_view strict_json =
+      R"({"count":4,"enabled":true,"values":[1,2],"target":{"x":3,"y":5}})";
+  constexpr std::string_view stringified_scalars_json =
+      R"({"count":"4","enabled":"true","values":[1,2],"target":{"x":3,"y":5}})";
+  constexpr std::string_view stringified_structures_json =
+      R"({"count":4,"enabled":true,"values":"[1,2]","target":"{\"x\":3,\"y\":5}"})";
+  constexpr std::string_view stringified_both_json =
+      R"({"count":"4","enabled":"true","values":"[1,2]","target":"{\"x\":3,\"y\":5}"})";
+  constexpr std::string_view out_of_range_scalar_json =
+      R"({"count":"12","enabled":"true","values":[1,2],"target":{"x":3,"y":5}})";
+  constexpr std::string_view failed_check_scalar_json =
+      R"({"count":"3","enabled":"true","values":[1,2],"target":{"x":3,"y":5}})";
+
+  const auto verify_overload = [&](const std::string_view tool_name,
+                                   const std::string_view expected_output,
+                                   auto&& register_with) {
+    scry::ToolRegistry strict_registry;
+    REQUIRE(register_with(strict_registry, std::optional<scrydantic::DecodeOptions>{}));
+    const std::string strict_schema = schema_of(strict_registry, tool_name);
+
+    // Default options stay strict.
+    const auto strict_ok = call(strict_registry, tool_name, std::string{strict_json});
+    REQUIRE(strict_ok);
+    CHECK(strict_ok->text == expected_output);
+    const auto strict_scalar_err =
+        call(strict_registry, tool_name, std::string{stringified_scalars_json});
+    REQUIRE_FALSE(strict_scalar_err);
+    CHECK(strict_scalar_err.error().category == scry::ErrorCategory::tool);
+    const auto strict_struct_err =
+        call(strict_registry, tool_name, std::string{stringified_structures_json});
+    REQUIRE_FALSE(strict_struct_err);
+    CHECK(strict_struct_err.error().category == scry::ErrorCategory::tool);
+
+    // coerce_scalars accepts stringified scalars, keeps structures strict, and
+    // still runs constraints and validators on coerced values.
+    scry::ToolRegistry scalar_registry;
+    REQUIRE(register_with(scalar_registry,
+                          scrydantic::DecodeOptions{.coerce_scalars = true}));
+    CHECK(schema_of(scalar_registry, tool_name) == strict_schema);
+    const auto scalar_ok =
+        call(scalar_registry, tool_name, std::string{stringified_scalars_json});
+    REQUIRE(scalar_ok);
+    CHECK(scalar_ok->text == expected_output);
+    const auto scalar_rejects_struct =
+        call(scalar_registry, tool_name, std::string{stringified_structures_json});
+    REQUIRE_FALSE(scalar_rejects_struct);
+    CHECK(scalar_rejects_struct.error().category == scry::ErrorCategory::tool);
+
+    const auto range_err =
+        call(scalar_registry, tool_name, std::string{out_of_range_scalar_json});
+    REQUIRE_FALSE(range_err);
+    CHECK(range_err.error().category == scry::ErrorCategory::tool);
+    CHECK(range_err.error().model_message == "$.count must be at most 10");
+
+    const auto check_err =
+        call(scalar_registry, tool_name, std::string{failed_check_scalar_json});
+    REQUIRE_FALSE(check_err);
+    CHECK(check_err.error().category == scry::ErrorCategory::tool);
+    CHECK(check_err.error().model_message == "$.count must be even");
+
+    // coerce_structures accepts stringified arrays/objects and keeps scalars strict.
+    scry::ToolRegistry structure_registry;
+    REQUIRE(register_with(structure_registry,
+                          scrydantic::DecodeOptions{.coerce_structures = true}));
+    CHECK(schema_of(structure_registry, tool_name) == strict_schema);
+    const auto struct_ok =
+        call(structure_registry, tool_name, std::string{stringified_structures_json});
+    REQUIRE(struct_ok);
+    CHECK(struct_ok->text == expected_output);
+    const auto struct_rejects_scalar =
+        call(structure_registry, tool_name, std::string{stringified_scalars_json});
+    REQUIRE_FALSE(struct_rejects_scalar);
+    CHECK(struct_rejects_scalar.error().category == scry::ErrorCategory::tool);
+
+    // Both enabled accepts stringified scalars and structures together.
+    scry::ToolRegistry both_registry;
+    REQUIRE(register_with(
+        both_registry,
+        scrydantic::DecodeOptions{.coerce_scalars = true, .coerce_structures = true}));
+    CHECK(schema_of(both_registry, tool_name) == strict_schema);
+    const auto both_ok =
+        call(both_registry, tool_name, std::string{stringified_both_json});
+    REQUIRE(both_ok);
+    CHECK(both_ok->text == expected_output);
+  };
+
+  SECTION("add<Args>(metadata, handler, options)") {
+    verify_overload("summarize_handler", R"({"enabled":true,"total":15})",
+                    [](scry::ToolRegistry& registry,
+                       const std::optional<scrydantic::DecodeOptions> options) {
+                      scry::ToolMetadata metadata{
+                          .name = "summarize_handler",
+                          .description = "Summarize coerced arguments",
+                      };
+                      auto handler = [](registration::CoercedArguments arguments) {
+                        return registration::summarize(arguments);
+                      };
+                      return options ? registry.add<registration::CoercedArguments>(
+                                           std::move(metadata), std::move(handler),
+                                           *options)
+                                     : registry.add<registration::CoercedArguments>(
+                                           std::move(metadata), std::move(handler));
+                    });
+  }
+
+  SECTION("add<^^Entity>(options)") {
+    verify_overload("summarize_params", R"({"enabled":true,"total":15})",
+                    [](scry::ToolRegistry& registry,
+                       const std::optional<scrydantic::DecodeOptions> options) {
+                      return options
+                                 ? registry.add<^^registration::coerced_tools>(*options)
+                                 : registry.add<^^registration::coerced_tools>();
+                    });
+  }
+
+  SECTION("add(std::shared_ptr<Toolbox>, options)") {
+    verify_overload("summarize_member", R"({"enabled":true,"total":25})",
+                    [](scry::ToolRegistry& registry,
+                       const std::optional<scrydantic::DecodeOptions> options) {
+                      auto toolbox = std::make_shared<registration::CoercedToolbox>(
+                          registration::CoercedToolbox{.bias = 10});
+                      return options ? registry.add(std::move(toolbox), *options)
+                                     : registry.add(std::move(toolbox));
+                    });
+  }
+
+  SECTION("add(Toolbox&&, options)") {
+    verify_overload("summarize_member", R"({"enabled":true,"total":35})",
+                    [](scry::ToolRegistry& registry,
+                       const std::optional<scrydantic::DecodeOptions> options) {
+                      registration::CoercedToolbox toolbox{.bias = 20};
+                      return options ? registry.add(std::move(toolbox), *options)
+                                     : registry.add(std::move(toolbox));
+                    });
+  }
+}
+
+TEST_CASE("member validators with fail report model, host, and issue diagnostics") {
+  scry::ToolRegistry registry;
+  REQUIRE(registry.add<^^registration::ranges>());
+
+  const auto accepted = call(registry, "span", R"({"low":2,"high":7})");
+  REQUIRE(accepted);
+  CHECK(accepted->text == "5");
+
+  const auto rejected = call(registry, "span", R"({"low":8,"high":3})");
+  REQUIRE_FALSE(rejected);
+  CHECK(rejected.error().category == scry::ErrorCategory::tool);
+  CHECK(rejected.error().model_message == "$ must have low at most high");
+  CHECK(rejected.error().message == "$ inverted interval bounds");
+  REQUIRE(rejected.error().issues.size() == 1);
+  CHECK(rejected.error().issues[0].kind == scrydantic::IssueKind::failed_check);
+  CHECK(scrydantic::json_path(rejected.error().issues[0].path) == "$");
+  CHECK(rejected.error().issues[0].reason == "must have low at most high");
+}
+
+TEST_CASE("transparent wrappers flow through schemas and enforce call and return "
+          "constraints") {
+  scry::ToolRegistry registry;
+  REQUIRE(registry.add<^^registration::network>());
+
+  const auto manifest = registry.to_json();
+  REQUIRE(manifest);
+  CHECK(
+      manifest->text ==
+      R"({"tools":[{"description":"Echo a port","input_schema":{"additionalProperties":false,"properties":{"port":{"maximum":65535,"minimum":1,"type":"integer"}},"required":["port"],"type":"object"},"name":"echo_port"},{"description":"Connect to an endpoint","input_schema":{"additionalProperties":false,"properties":{"host":{"type":"string"},"port":{"default":8080,"maximum":65535,"minimum":1,"type":"integer"}},"required":["host"],"type":"object"},"name":"connect"}],"version":1})");
+
+  // Lone transparent parameter and transparent return encode without a wrapper object.
+  const auto echoed = call(registry, "echo_port", R"({"port":443})");
+  REQUIRE(echoed);
+  CHECK(echoed->text == "443");
+
+  const auto invalid_lone = call(registry, "echo_port", R"({"port":0})");
+  REQUIRE_FALSE(invalid_lone);
+  CHECK(invalid_lone.error().category == scry::ErrorCategory::tool);
+  CHECK(invalid_lone.error().model_message == "$.port must be at least 1");
+  REQUIRE(invalid_lone.error().issues.size() == 1);
+  CHECK(invalid_lone.error().issues[0].kind ==
+        scrydantic::IssueKind::violated_constraint);
+
+  // Struct member keeps its default and enforces its wrapper's constraint.
+  const auto defaulted = call(registry, "connect", R"({"host":"localhost"})");
+  REQUIRE(defaulted);
+  CHECK(defaulted->text == "8080");
+
+  const auto invalid_member =
+      call(registry, "connect", R"({"host":"localhost","port":0})");
+  REQUIRE_FALSE(invalid_member);
+  CHECK(invalid_member.error().category == scry::ErrorCategory::tool);
+  CHECK(invalid_member.error().model_message == "$.port must be at least 1");
+
+  // Return-value constraint violation is a host-only tool error.
+  const auto invalid_return = call(registry, "connect", R"({"host":"invalid-return"})");
+  REQUIRE_FALSE(invalid_return);
+  CHECK(invalid_return.error().category == scry::ErrorCategory::tool);
+  CHECK(invalid_return.error().message == "result $ must be at least 1");
+  CHECK(invalid_return.error().model_message.empty());
+  CHECK(invalid_return.error().issues.empty());
+}
+
+TEST_CASE("class and enum description, format, and deprecated reach manifests and "
+          "response formats") {
+  constexpr std::string_view expected_schema =
+      R"({"additionalProperties":false,"deprecated":true,"description":"Timestamped alert payload","properties":{"level":{"default":"info","deprecated":true,"description":"Severity level","enum":["info","warn"],"type":"string"},"recorded_at":{"description":"RFC 3339 timestamp","format":"date-time","type":"string"}},"required":["recorded_at"],"type":"object"})";
+
+  scry::ToolRegistry registry;
+  REQUIRE(registry.add<^^registration::alerts>());
+
+  const auto manifest = registry.to_json();
+  REQUIRE(manifest);
+  CHECK(manifest->text ==
+        std::string{R"({"tools":[{"description":"Record an alert","input_schema":)"} +
+            std::string{expected_schema} + R"(,"name":"record_alert"}],"version":1})");
+
+  const auto format = scry::response_format<registration::AlertReport>();
+  CHECK(format.schema.text == expected_schema);
 }

@@ -78,18 +78,20 @@ struct Error {
   /// What a strict decode of model output found wrong, as data: one
   /// scrydantic::Issue for each problem with a reflected tool's arguments or a
   /// typed answer, each with its kind, JSON path, and reason, at most
-  /// scrydantic::max_issues. A rejection by a constraint or a
-  /// scrydantic::check validator is an issue too. Empty for every other failure.
+  /// scrydantic::max_issues. A rejection by a constraint, a scrydantic::check
+  /// validator, or a [[= scrydantic::validator]] member function is an issue
+  /// too. Empty for every other failure.
   std::vector<scrydantic::Issue> issues{};
 };
 
 /// Builds an ErrorCategory::tool error whose message reaches the model.
 ///
 /// This is for the callables that return a scry::Result: a dynamic tool's handler
-/// and a hand-written AnswerValidator. A reflected tool or a scrydantic::check
-/// validator returns a scrydantic::Result instead. A tool refuses with
-/// scrydantic::tool_error(), and a validator with scrydantic::rejection(), which is
-/// the same function. It takes the same two texts as this one, and Scry gives its
+/// and a hand-written AnswerValidator. A reflected tool or a validator
+/// (scrydantic::check or a [[= scrydantic::validator]] member function) returns a
+/// scrydantic::Result instead, and refuses with `return scrydantic::fail(...)`,
+/// which wraps scrydantic::tool_error() / scrydantic::rejection() in
+/// `std::unexpected`. It takes the same two texts as this one, and Scry gives its
 /// error a category.
 ///
 /// An empty `host_message` copies `model_message` into `Error::message`, so a

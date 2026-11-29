@@ -51,6 +51,30 @@ struct CheckedVerdict {
   [[= scrydantic::range{.min = 1, .max = 5}]] std::int32_t confidence{3};
 };
 
+// A CheckedVerdict that also carries a structured field, for DecodeOptions tests.
+struct CoercedVerdict {
+  bool supported{};
+  [[= scrydantic::check<&known_reason>]] std::string reason{};
+  [[= scrydantic::range{.min = 1, .max = 5}]] std::int32_t confidence{3};
+  std::vector<std::string> sources{};
+};
+
+// How many times MemberCheckedVerdict::verify() has run.
+std::size_t member_verdict_checks = 0;
+
+struct MemberCheckedVerdict {
+  bool supported{};
+  std::string reason{};
+
+  [[= scrydantic::validator]] scrydantic::Status verify() const {
+    ++member_verdict_checks;
+    if (reason == "It is rock.") {
+      return {};
+    }
+    return scrydantic::fail("must cite the almanac", "no almanac entry matches");
+  }
+};
+
 constexpr std::string_view valid_answer =
     R"({"supported":false,"reason":"It is rock."})";
 constexpr std::string_view canonical_answer =
@@ -346,6 +370,34 @@ TEST_CASE("a typed answer's validator error lists its issues") {
         "$.reason no almanac entry matches\n$.confidence must be at least 1");
 }
 
+TEST_CASE("ask retries a member validator rejection and runs it once for the accepted "
+          "answer") {
+  auto server = unwrap(ScriptedServer::create());
+  server.enqueue(scripted(scry::testing::anthropic_tool_stream(
+      {respond("toolu_1", R"({"supported":false,"reason":"cheese"})")}, "msg_first")));
+  server.enqueue(scripted(scry::testing::anthropic_tool_stream(
+      {respond("toolu_2", valid_answer)}, "msg_second")));
+  auto harness = unwrap(scry::Harness::create(anthropic_config(server)));
+  auto conversation = unwrap(scry::Conversation::create());
+  member_verdict_checks = 0;
+
+  const auto answered = unwrap(
+      harness.ask<MemberCheckedVerdict>(conversation, "Is the moon made of cheese?"));
+
+  CHECK_FALSE(answered.value.supported);
+  CHECK(answered.value.reason == "It is rock.");
+  CHECK(answered.completion.answer_attempt_count == 2);
+  // One run for the rejected attempt and one for the accepted one: ask() returns
+  // the accepted answer without running the member validator again on commit.
+  CHECK(member_verdict_checks == 2);
+  const auto requests = server.requests();
+  REQUIRE(requests.size() == 2);
+  CHECK(contains(requests[1].body, "$ must cite the almanac"));
+  CHECK_FALSE(contains(requests[1].body, "almanac entry"));
+  REQUIRE(conversation.message_count() == 2);
+  require_answer_only_as_text(conversation);
+}
+
 // The prose beside a rejected answer stays in history as an assistant message of
 // its own, directly before the assistant message that carries the accepted
 // answer. The Messages API takes one message per role turn, so the next request
@@ -499,4 +551,191 @@ TEST_CASE("send_structured rejects a response format that cannot be offered") {
   server.enqueue(scripted(
       scry::testing::anthropic_tool_stream({respond("toolu_1", valid_answer)})));
   CHECK(harness.ask<Verdict>(conversation, "Is the moon made of cheese?"));
+}
+
+TEST_CASE("ask<T> honors DecodeOptions without changing the response schema") {
+  constexpr std::string_view coerced_json =
+      R"({"supported":"false","reason":"It is rock.","confidence":"4","sources":"[\"almanac\"]"})";
+  constexpr std::string_view strict_json =
+      R"({"supported":false,"reason":"It is rock.","confidence":4,"sources":["almanac"]})";
+
+  SECTION("strict default rejects stringified values and asks the model to retry") {
+    auto server = unwrap(ScriptedServer::create());
+    server.enqueue(scripted(scry::testing::anthropic_tool_stream(
+        {respond("toolu_1", coerced_json)}, "msg_first")));
+    server.enqueue(scripted(scry::testing::anthropic_tool_stream(
+        {respond("toolu_2", strict_json)}, "msg_second")));
+    auto harness = unwrap(scry::Harness::create(anthropic_config(server)));
+    auto conversation = unwrap(scry::Conversation::create());
+
+    const auto answered = unwrap(
+        harness.ask<CoercedVerdict>(conversation, "Is the moon made of cheese?"));
+
+    CHECK_FALSE(answered.value.supported);
+    CHECK(answered.value.reason == "It is rock.");
+    CHECK(answered.value.confidence == 4);
+    CHECK(answered.value.sources == std::vector<std::string>{"almanac"});
+    CHECK(answered.completion.answer_attempt_count == 2);
+    const auto requests = server.requests();
+    REQUIRE(requests.size() == 2);
+    CHECK(contains(requests[1].body, "$.supported"));
+    CHECK(contains(requests[1].body, "$.confidence"));
+    CHECK(contains(requests[1].body, "$.sources"));
+  }
+
+  SECTION("opting in accepts stringified values and keeps the schema unchanged") {
+    auto server = unwrap(ScriptedServer::create());
+    server.enqueue(scripted(scry::testing::anthropic_tool_stream(
+        {respond("toolu_1", coerced_json)}, "msg_first")));
+    auto harness = unwrap(scry::Harness::create(anthropic_config(server)));
+    auto conversation = unwrap(scry::Conversation::create());
+    reason_checks = 0;
+
+    const auto answered = unwrap(harness.ask<CoercedVerdict>(
+        conversation, "Is the moon made of cheese?",
+        {.coerce_scalars = true, .coerce_structures = true}));
+
+    CHECK_FALSE(answered.value.supported);
+    CHECK(answered.value.reason == "It is rock.");
+    CHECK(answered.value.confidence == 4);
+    CHECK(answered.value.sources == std::vector<std::string>{"almanac"});
+    CHECK(answered.completion.answer_attempt_count == 1);
+    CHECK(reason_checks == 1);
+    // structured holds the answer as the model sent it, not a re-encoding of value.
+    REQUIRE(answered.completion.structured);
+    CHECK(
+        answered.completion.structured->text ==
+        R"({"confidence":"4","reason":"It is rock.","sources":"[\"almanac\"]","supported":"false"})");
+    const auto requests = server.requests();
+    REQUIRE(requests.size() == 1);
+    CHECK(contains(requests[0].body, scrydantic::input_schema_v<CoercedVerdict>));
+  }
+
+  SECTION("constraints and check validators still run on coerced values") {
+    auto server = unwrap(ScriptedServer::create());
+    server.enqueue(scripted(scry::testing::anthropic_tool_stream(
+        {respond(
+            "toolu_1",
+            R"({"supported":"false","reason":"cheese","confidence":"9","sources":"[\"almanac\"]"})")},
+        "msg_first")));
+    server.enqueue(scripted(scry::testing::anthropic_tool_stream(
+        {respond("toolu_2", coerced_json)}, "msg_second")));
+    auto harness = unwrap(scry::Harness::create(anthropic_config(server)));
+    auto conversation = unwrap(scry::Conversation::create());
+    reason_checks = 0;
+
+    const auto answered = unwrap(harness.ask<CoercedVerdict>(
+        conversation, "Is the moon made of cheese?",
+        {.coerce_scalars = true, .coerce_structures = true}));
+
+    CHECK(answered.value.reason == "It is rock.");
+    CHECK(answered.value.confidence == 4);
+    CHECK(answered.completion.answer_attempt_count == 2);
+    CHECK(reason_checks == 2);
+    const auto requests = server.requests();
+    REQUIRE(requests.size() == 2);
+    CHECK(contains(requests[1].body, "$.confidence must be at most 5"));
+    CHECK(contains(requests[1].body, "$.reason must cite the almanac"));
+  }
+}
+
+TEST_CASE("send<T> honors DecodeOptions for coerced answers") {
+  constexpr std::string_view scalar_coerced_json =
+      R"({"supported":"false","reason":"It is rock.","confidence":"4","sources":["almanac"]})";
+  constexpr std::string_view structure_coerced_json =
+      R"({"supported":false,"reason":"It is rock.","confidence":4,"sources":"[\"almanac\"]"})";
+  constexpr std::string_view strict_json =
+      R"({"supported":false,"reason":"It is rock.","confidence":4,"sources":["almanac"]})";
+
+  SECTION("strict default rejects stringified answers") {
+    auto server = unwrap(ScriptedServer::create());
+    server.enqueue(scripted(scry::testing::openai_tool_stream(
+        {respond("call_1", scalar_coerced_json)}, "chatcmpl-1")));
+    server.enqueue(scripted(scry::testing::openai_tool_stream(
+        {respond("call_2", strict_json)}, "chatcmpl-2")));
+    auto harness = unwrap(scry::Harness::create(openai_config(server)));
+    auto conversation = unwrap(scry::Conversation::create());
+
+    std::optional<scry::Result<scry::Answered<CoercedVerdict>>> finished;
+    auto turn = unwrap(harness.send<CoercedVerdict>(
+        conversation, "Is the moon made of cheese?",
+        {.on_finished =
+             [&finished](scry::Result<scry::Answered<CoercedVerdict>> result) {
+               finished = std::move(result);
+             }}));
+    REQUIRE(pump_until(harness, [&turn] { return turn.finished(); }));
+
+    REQUIRE(finished);
+    REQUIRE(*finished);
+    CHECK_FALSE((*finished)->value.supported);
+    CHECK((*finished)->value.reason == "It is rock.");
+    CHECK((*finished)->value.confidence == 4);
+    CHECK((*finished)->value.sources == std::vector<std::string>{"almanac"});
+    CHECK((*finished)->completion.answer_attempt_count == 2);
+    const auto requests = server.requests();
+    REQUIRE(requests.size() == 2);
+    CHECK(contains(requests[1].body, "$.supported"));
+    CHECK(contains(requests[1].body, "$.confidence"));
+  }
+
+  SECTION("coerce_scalars accepts stringified scalars and keeps structures strict") {
+    auto server = unwrap(ScriptedServer::create());
+    server.enqueue(scripted(scry::testing::openai_tool_stream(
+        {respond("call_1", structure_coerced_json)}, "chatcmpl-1")));
+    server.enqueue(scripted(scry::testing::openai_tool_stream(
+        {respond("call_2", scalar_coerced_json)}, "chatcmpl-2")));
+    auto harness = unwrap(scry::Harness::create(openai_config(server)));
+    auto conversation = unwrap(scry::Conversation::create());
+    reason_checks = 0;
+
+    std::optional<scry::Result<scry::Answered<CoercedVerdict>>> finished;
+    auto turn = unwrap(harness.send<CoercedVerdict>(
+        conversation, "Is the moon made of cheese?",
+        {.on_finished =
+             [&finished](scry::Result<scry::Answered<CoercedVerdict>> result) {
+               finished = std::move(result);
+             }},
+        {.coerce_scalars = true}));
+    REQUIRE(pump_until(harness, [&turn] { return turn.finished(); }));
+
+    REQUIRE(finished);
+    REQUIRE(*finished);
+    CHECK_FALSE((*finished)->value.supported);
+    CHECK((*finished)->value.reason == "It is rock.");
+    CHECK((*finished)->value.confidence == 4);
+    CHECK((*finished)->value.sources == std::vector<std::string>{"almanac"});
+    CHECK((*finished)->completion.answer_attempt_count == 2);
+    // Decode collects every issue, so the reason check runs on both attempts; the
+    // first attempt fails on $.sources only.
+    CHECK(reason_checks == 2);
+    CHECK(contains(server.requests()[1].body, "$.sources"));
+  }
+
+  SECTION("coerce_structures accepts stringified structures on the first attempt") {
+    auto server = unwrap(ScriptedServer::create());
+    server.enqueue(scripted(scry::testing::openai_tool_stream(
+        {respond("call_1", structure_coerced_json)}, "chatcmpl-1")));
+    auto harness = unwrap(scry::Harness::create(openai_config(server)));
+    auto conversation = unwrap(scry::Conversation::create());
+    reason_checks = 0;
+
+    std::optional<scry::Result<scry::Answered<CoercedVerdict>>> finished;
+    auto turn = unwrap(harness.send<CoercedVerdict>(
+        conversation, "Is the moon made of cheese?",
+        {.on_finished =
+             [&finished](scry::Result<scry::Answered<CoercedVerdict>> result) {
+               finished = std::move(result);
+             }},
+        {.coerce_structures = true}));
+    REQUIRE(pump_until(harness, [&turn] { return turn.finished(); }));
+
+    REQUIRE(finished);
+    REQUIRE(*finished);
+    CHECK_FALSE((*finished)->value.supported);
+    CHECK((*finished)->value.reason == "It is rock.");
+    CHECK((*finished)->value.confidence == 4);
+    CHECK((*finished)->value.sources == std::vector<std::string>{"almanac"});
+    CHECK((*finished)->completion.answer_attempt_count == 1);
+    CHECK(reason_checks == 1);
+  }
 }

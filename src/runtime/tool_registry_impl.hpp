@@ -13,19 +13,22 @@ struct RegisteredTool final {
   ToolDefinition definition{};
   // Snapshots share registrations as const, and calling a UniqueFunction is
   // non-const. Handlers only ever run on the host thread, inside update().
-  mutable ContextualToolHandler handler{};
+  mutable DispatchedToolHandler handler{};
 };
 
-// Registrations store one handler shape so dispatch has one call path. A plain
-// handler is adapted here rather than at every call site; an empty one stays
-// empty so registration still rejects it.
-[[nodiscard]] ContextualToolHandler to_contextual_handler(ToolHandler handler);
+// Registrations store one handler shape so dispatch has one call path. Dynamic
+// handlers are adapted here rather than at every call site, copying the
+// argument JSON only when invoked; an empty handler stays empty so registration
+// still rejects it.
+[[nodiscard]] DispatchedToolHandler to_dispatched_handler(ToolHandler handler);
+[[nodiscard]] DispatchedToolHandler
+to_dispatched_handler(ContextualToolHandler handler);
 
 // A reflected tool's handler in the registry's shape. Scrydantic reports a
 // failure without a category, and every reflected failure, whether the handler's
 // own or the codec's, is a tool failure here, so it becomes ErrorCategory::tool
 // with its host and model texts unchanged.
-[[nodiscard]] ContextualToolHandler
+[[nodiscard]] DispatchedToolHandler
 reflected_handler(scrydantic::ToolFunction<ToolCallContext> handler);
 
 using ToolRegistrationPtr = std::shared_ptr<const RegisteredTool>;

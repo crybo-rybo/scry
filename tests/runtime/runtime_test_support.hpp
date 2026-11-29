@@ -29,7 +29,8 @@ namespace scry::test_support {
 }
 
 [[nodiscard]] inline scry::detail::ToolRegistrationPtr
-registered_tool(std::string name, scry::ContextualToolHandler handler) {
+registered_dispatched_tool(std::string name,
+                           scry::detail::DispatchedToolHandler handler) {
   return std::make_shared<const scry::detail::RegisteredTool>(
       scry::detail::RegisteredTool{
           .definition = tool_definition(std::move(name)),
@@ -40,9 +41,15 @@ registered_tool(std::string name, scry::ContextualToolHandler handler) {
 // A snapshot assembled by hand stores the same adapted handler a registration
 // would, so the two paths cannot drift.
 [[nodiscard]] inline scry::detail::ToolRegistrationPtr
+registered_tool(std::string name, scry::ContextualToolHandler handler) {
+  return registered_dispatched_tool(
+      std::move(name), scry::detail::to_dispatched_handler(std::move(handler)));
+}
+
+[[nodiscard]] inline scry::detail::ToolRegistrationPtr
 registered_tool(std::string name, scry::ToolHandler handler) {
-  return registered_tool(std::move(name),
-                         scry::detail::to_contextual_handler(std::move(handler)));
+  return registered_dispatched_tool(
+      std::move(name), scry::detail::to_dispatched_handler(std::move(handler)));
 }
 
 [[nodiscard]] inline scry::detail::FrozenToolEntries

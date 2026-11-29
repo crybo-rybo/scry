@@ -102,6 +102,12 @@ scrydantic::Status water(WaterArguments arguments);
 Your function only runs with valid arguments. For anything else the model gets
 the reason, such as `$.bed must be at most 3`, and can call again.
 
+Decoding is strict by default. For models that quote numbers, booleans, or
+nested JSON as strings, any reflected `add()` takes an optional
+`scrydantic::DecodeOptions` (such as `{.coerce_scalars = true}` or
+`{.coerce_structures = true}`); schemas stay unchanged and constraints and
+validators still run on the decoded values.
+
 When the name or description is only known at run time, register a callable:
 
 ```cpp
@@ -121,7 +127,7 @@ A tool refuses a call by returning an error. The model reads the text, and the
 turn goes on:
 
 ```cpp
-return std::unexpected(scrydantic::tool_error("only 5 liters are left"));
+return scrydantic::fail("only 5 liters are left");
 ```
 
 To decide before a tool runs, use `on_tool_request`:
@@ -159,7 +165,9 @@ if (answer)
 
 The model can still call your tools first. A reply of the wrong shape goes back to
 it with the reason. `send<Verdict>()` is the main-loop form: its `on_finished`
-receives the same result.
+receives the same result. `ask<Answer>()`, `send<Answer>()`, and
+`scry::response_format<Answer>()` also take an optional
+`scrydantic::DecodeOptions` (strict by default; the schema is unchanged).
 
 ## Run in a main loop
 

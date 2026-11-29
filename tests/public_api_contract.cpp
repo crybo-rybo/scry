@@ -68,13 +68,29 @@ static_assert(!std::is_constructible_v<scry::ContextualToolHandler, PlainToolLam
 static_assert(std::is_move_constructible_v<scry::ResponseFormat>);
 static_assert(!std::is_copy_constructible_v<scry::ResponseFormat>);
 
-// Typed sends take optional callbacks, as plain ones do.
+// Typed sends take optional callbacks and decode options, as plain ones take
+// optional callbacks.
 namespace contract {
 struct Verdict {
   bool supported{};
 };
+
+[[= scrydantic::tool{"Echo a flag"}]] inline bool echo(bool flag) { return flag; }
+
+struct Toolbox {
+  [[= scrydantic::tool{"Echo a flag"}]] bool echo(bool flag) const { return flag; }
+};
 } // namespace contract
-static_assert(requires(scry::Harness& harness, scry::Conversation& conversation) {
+static_assert(requires(scry::Harness& harness, scry::Conversation& conversation,
+                       scry::ToolRegistry& registry,
+                       std::shared_ptr<contract::Toolbox> shared_toolbox) {
+  { scry::response_format<contract::Verdict>() } -> std::same_as<scry::ResponseFormat>;
+  {
+    scry::response_format<contract::Verdict>(scrydantic::DecodeOptions{})
+  } -> std::same_as<scry::ResponseFormat>;
+  {
+    scry::response_format<contract::Verdict>({.coerce_scalars = true})
+  } -> std::same_as<scry::ResponseFormat>;
   {
     harness.send_structured(conversation, std::string{}, scry::ResponseFormat{},
                             scry::TurnCallbacks{})
@@ -82,6 +98,39 @@ static_assert(requires(scry::Harness& harness, scry::Conversation& conversation)
   {
     harness.send<contract::Verdict>(conversation, std::string{})
   } -> std::same_as<scry::Result<scry::Turn>>;
+  {
+    harness.send<contract::Verdict>(conversation, std::string{}, {})
+  } -> std::same_as<scry::Result<scry::Turn>>;
+  {
+    harness.send<contract::Verdict>(conversation, std::string{}, {},
+                                    {.coerce_scalars = true})
+  } -> std::same_as<scry::Result<scry::Turn>>;
+  {
+    harness.ask<contract::Verdict>(conversation, std::string{})
+  } -> std::same_as<scry::Result<scry::Answered<contract::Verdict>>>;
+  {
+    harness.ask<contract::Verdict>(conversation, std::string{},
+                                   {.coerce_scalars = true})
+  } -> std::same_as<scry::Result<scry::Answered<contract::Verdict>>>;
+  {
+    registry.add<contract::Verdict>(scry::ToolMetadata{}, [](contract::Verdict) {})
+  } -> std::same_as<scry::Status>;
+  {
+    registry.add<contract::Verdict>(scry::ToolMetadata{}, [](contract::Verdict) {},
+                                    {.coerce_scalars = true})
+  } -> std::same_as<scry::Status>;
+  { registry.add<^^contract::echo>() } -> std::same_as<scry::Status>;
+  {
+    registry.add<^^contract::echo>({.coerce_scalars = true})
+  } -> std::same_as<scry::Status>;
+  { registry.add(shared_toolbox) } -> std::same_as<scry::Status>;
+  {
+    registry.add(shared_toolbox, {.coerce_scalars = true})
+  } -> std::same_as<scry::Status>;
+  { registry.add(contract::Toolbox{}) } -> std::same_as<scry::Status>;
+  {
+    registry.add(contract::Toolbox{}, {.coerce_scalars = true})
+  } -> std::same_as<scry::Status>;
 });
 
 // The structured sends have their own names, so `{}` as the third argument of
@@ -264,5 +313,5 @@ int main() {
     return 1;
   }
 
-  return scry::version == "0.10.0" ? 0 : 1;
+  return scry::version == "0.11.0" ? 0 : 1;
 }

@@ -10,6 +10,7 @@
 #include <scry/tool_registry.hpp>
 #include <scry/turn.hpp>
 #include <scry/turn_id.hpp>
+#include <scrydantic/decode_options.hpp>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -132,17 +133,18 @@ public:
   /// Accepts an asynchronous user turn that must end with an `Answer`.
   ///
   /// This is the main-loop form of ask<Answer>(). The turn runs as
-  /// send_structured() with scry::response_format<Answer>() runs it: the response
-  /// tool's schema is generated from `Answer`, and each candidate answer is
-  /// decoded strictly on the host thread. AnswerCallbacks::on_finished then
+  /// send_structured() with scry::response_format<Answer>(options) runs it: the
+  /// response tool's schema is generated from `Answer`, and each candidate answer
+  /// is decoded on the host thread under `options` (strict by default; `options`
+  /// never changes the generated schema). AnswerCallbacks::on_finished then
   /// receives the accepted value beside its Completion, so the host does not
-  /// decode Completion::structured, and the scrydantic::check validators of
-  /// `Answer` run once for each candidate and never again after the turn has
-  /// committed.
+  /// decode Completion::structured, and the validators of `Answer`
+  /// (scrydantic::check and scrydantic::validator) run once for each candidate and
+  /// never again after the turn has committed.
   ///
   /// `Answer` cannot be deduced, so a call without it is always the plain send().
-  /// To receive the answer as JSON only, pass scry::response_format<Answer>() to
-  /// send_structured().
+  /// To receive the answer as JSON only, pass scry::response_format<Answer>(options)
+  /// to send_structured().
   /// @tparam Answer Reflected answer aggregate satisfying
   /// scrydantic::ToolArguments; any other type fails to compile with the
   /// offending member and the reason.
@@ -150,10 +152,13 @@ public:
   /// completion.
   /// @param user_message User text appended transactionally if the turn succeeds.
   /// @param callbacks Optional per-turn observers delivered inside update().
+  /// @param options What answer decoding accepts beyond strict rules; strict by
+  /// default. Does not change the generated schema.
   /// @return A controllable Turn handle, or an immediate admission error.
   template <typename Answer>
   [[nodiscard]] Result<Turn> send(Conversation& conversation, std::string user_message,
-                                  AnswerCallbacks<Answer> callbacks = {});
+                                  AnswerCallbacks<Answer> callbacks = {},
+                                  scrydantic::DecodeOptions options = {});
 
   /// Requests cooperative cancellation of one accepted turn by identifier.
   ///
@@ -212,7 +217,7 @@ public:
 
   /// Asks one question synchronously and decodes the model's typed answer.
   ///
-  /// Runs send_and_wait_structured() with scry::response_format<Answer>(),
+  /// Runs send_and_wait_structured() with scry::response_format<Answer>(options),
   /// so it shares that call's rules: it pumps update() for every accepted turn and is
   /// rejected from inside a callback. The completion is returned beside the value
   /// because it carries what the answer alone does not: any prose the model gave
@@ -222,10 +227,13 @@ public:
   /// offending member and the reason.
   /// @param conversation Conversation that receives the exchange on success.
   /// @param user_message User text sent to the configured model.
+  /// @param options What answer decoding accepts beyond strict rules; strict by
+  /// default. Does not change the generated schema.
   /// @return The decoded answer and its completion, or the terminal error.
   template <typename Answer>
   [[nodiscard]] Result<Answered<Answer>> ask(Conversation& conversation,
-                                             std::string user_message);
+                                             std::string user_message,
+                                             scrydantic::DecodeOptions options = {});
 
   /// Pumps queued events, app-thread tool handlers, and callbacks on the calling
   /// thread.
@@ -257,7 +265,8 @@ private:
 
 template <typename Answer>
 Result<Turn> Harness::send(Conversation& conversation, std::string user_message,
-                           AnswerCallbacks<Answer> callbacks) {
+                           AnswerCallbacks<Answer> callbacks,
+                           scrydantic::DecodeOptions options) {
   constexpr std::string_view problem = scrydantic::tool_arguments_diagnostic<Answer>();
   static_assert(problem.empty(), problem);
   if constexpr (!problem.empty()) {
@@ -272,20 +281,22 @@ Result<Turn> Harness::send(Conversation& conversation, std::string user_message,
         .on_tool_call = std::move(callbacks.on_tool_call),
     };
     if (callbacks.on_finished) {
-      plain.on_finished = [accepted, finished = std::move(callbacks.on_finished)](
+      plain.on_finished = [accepted, options,
+                           finished = std::move(callbacks.on_finished)](
                               Result<Completion> completion) mutable {
-        finished(detail::answered<Answer>(std::move(completion), *accepted));
+        finished(detail::answered<Answer>(std::move(completion), *accepted, options));
       };
     }
     return send_structured(conversation, std::move(user_message),
-                           detail::keeping_response_format<Answer>(accepted),
+                           detail::keeping_response_format<Answer>(accepted, options),
                            std::move(plain));
   }
 }
 
 template <typename Answer>
 Result<Answered<Answer>> Harness::ask(Conversation& conversation,
-                                      std::string user_message) {
+                                      std::string user_message,
+                                      scrydantic::DecodeOptions options) {
   constexpr std::string_view problem = scrydantic::tool_arguments_diagnostic<Answer>();
   static_assert(problem.empty(), problem);
   if constexpr (!problem.empty()) {
@@ -293,9 +304,10 @@ Result<Answered<Answer>> Harness::ask(Conversation& conversation,
   } else {
     auto accepted = std::make_shared<std::optional<detail::AcceptedAnswer<Answer>>>();
     return detail::answered<Answer>(
-        send_and_wait_structured(conversation, std::move(user_message),
-                                 detail::keeping_response_format<Answer>(accepted)),
-        *accepted);
+        send_and_wait_structured(
+            conversation, std::move(user_message),
+            detail::keeping_response_format<Answer>(accepted, options)),
+        *accepted, options);
   }
 }
 

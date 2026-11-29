@@ -30,7 +30,7 @@ public:
       water(const WaterArguments arguments) {
     if (arguments.liters > tank_) {
       // The model reads this text and can call again.
-      return std::unexpected(scrydantic::tool_error("only 5 liters are left"));
+      return scrydantic::fail("only 5 liters are left");
     }
     tank_ -= arguments.liters;
     return {};

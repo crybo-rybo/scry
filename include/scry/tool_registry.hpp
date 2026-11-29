@@ -10,6 +10,7 @@
 #include <scry/error.hpp>
 #include <scry/tool.hpp>
 #include <scrydantic/codec.hpp>
+#include <scrydantic/decode_options.hpp>
 #include <scrydantic/diagnostics.hpp>
 #include <scrydantic/json.hpp>
 #include <scrydantic/tools.hpp>
@@ -62,11 +63,11 @@ template <typename Passed> consteval std::string_view owned_toolbox_diagnostic()
 /// Additive registry of model-callable tools.
 ///
 /// Tools are declared in C++ and registered by reflection: Scrydantic generates
-/// the argument schema, the strict argument decoder, and the result encoder from
-/// the declaration, and the registry holds the result. add() takes a typed argument
-/// aggregate and a callable, a function annotated with scrydantic::tool, every such
-/// function of a namespace, or a toolbox object whose annotated member functions become
-/// tools bound to it. add_dynamic() is the escape hatch for tools known only at
+/// the argument schema, the argument decoder (strict by default), and the result
+/// encoder from the declaration, and the registry holds the result. add() takes a typed
+/// argument aggregate and a callable, a function annotated with scrydantic::tool, every
+/// such function of a namespace, or a toolbox object whose annotated member functions
+/// become tools bound to it. add_dynamic() is the escape hatch for tools known only at
 /// runtime, such as bridged or scripted ones: a hand-written JSON schema and a handler
 /// that takes and returns JSON.
 ///
@@ -108,7 +109,8 @@ public:
   /// Registers a callable whose arguments are a reflected aggregate.
   ///
   /// The argument schema is generated as scrydantic::input_schema_v<Args>,
-  /// incoming JSON is decoded strictly into `Args`, and the typed return is
+  /// incoming JSON is decoded into `Args` under `options` (strict by default;
+  /// `options` never changes the generated schema), and the typed return is
   /// encoded back to JSON. A handler may take a leading const ToolCallContext& to
   /// learn which turn, round, and call it is running for; the context is borrowed
   /// for the invocation only. It may return a supported value, a Result of one,
@@ -132,10 +134,13 @@ public:
   /// @param metadata Provider-visible tool name and description.
   /// @param handler Callable invoked with Args moved by value, optionally preceded
   /// by a const ToolCallContext& naming the call being serviced.
+  /// @param options What argument decoding accepts beyond strict rules; strict by
+  /// default. Does not change the generated schema.
   /// @return Success, an immediate validation/duplicate-name error, or
   /// ErrorCategory::invalid_state for an inactive registry.
   template <typename Args, typename Handler>
-  [[nodiscard]] Status add(ToolMetadata metadata, Handler&& handler);
+  [[nodiscard]] Status add(ToolMetadata metadata, Handler&& handler,
+                           scrydantic::DecodeOptions options = {});
 
   /// Registers one annotated function, or every annotated function of a namespace.
   ///
@@ -167,13 +172,15 @@ public:
   /// distinct view its own specialization, which the linker cannot merge with
   /// another translation unit's. It is scrydantic::tools_of(), computed here so
   /// that it is this call site's view.
+  /// @param options What argument decoding accepts beyond strict rules; strict by
+  /// default. Does not change generated schemas.
   /// @return Success, an immediate validation/duplicate-name error, or
   /// ErrorCategory::invalid_state for an inactive registry. A namespace is
   /// registered all or nothing.
   template <
       std::meta::info Entity,
       typename Tools = typename[:scrydantic::tools_of(Entity, ^^ToolCallContext):]>
-  [[nodiscard]] Status add();
+  [[nodiscard]] Status add(scrydantic::DecodeOptions options = {});
 
   /// Registers a shared toolbox: every tool member function of `Toolbox`, bound to
   /// this object.
@@ -193,13 +200,16 @@ public:
   /// call site sees them, since an out-of-class definition can annotate a member
   /// in some translation units only; see add<^^Entity>().
   /// @param toolbox Non-null toolbox to share.
+  /// @param options What argument decoding accepts beyond strict rules; strict by
+  /// default. Does not change generated schemas.
   /// @return Success, ErrorCategory::invalid_argument for a null toolbox or an
   /// immediate validation/duplicate-name error, or ErrorCategory::invalid_state
   /// for an inactive registry. The toolbox is registered all or nothing.
   template <typename Toolbox,
             typename Tools =
                 typename[:scrydantic::toolbox_tools_of(^^Toolbox, ^^ToolCallContext):]>
-  [[nodiscard]] Status add(std::shared_ptr<Toolbox> toolbox);
+  [[nodiscard]] Status add(std::shared_ptr<Toolbox> toolbox,
+                           scrydantic::DecodeOptions options = {});
 
   /// Registers an owned toolbox: moves it into the registry, then registers it as
   /// add(std::shared_ptr<Toolbox>) would.
@@ -211,13 +221,15 @@ public:
   /// ToolCallContext>, passed as an rvalue.
   /// @tparam Tools Leave defaulted, as for add(std::shared_ptr<Toolbox>).
   /// @param toolbox Toolbox to take ownership of.
+  /// @param options What argument decoding accepts beyond strict rules; strict by
+  /// default. Does not change generated schemas.
   /// @return As add(std::shared_ptr<Toolbox>).
   template <typename Toolbox,
             typename Tools =
                 typename[:scrydantic::toolbox_tools_of(^^std::remove_cvref_t<Toolbox>,
                                                        ^^ToolCallContext):]>
     requires detail::owned_toolbox_candidate<Toolbox>
-  [[nodiscard]] Status add(Toolbox&& toolbox);
+  [[nodiscard]] Status add(Toolbox&& toolbox, scrydantic::DecodeOptions options = {});
 
   /// Registers a dynamic tool: a hand-written schema and a JSON handler.
   ///
@@ -293,7 +305,8 @@ private:
 };
 
 template <typename Args, typename Handler>
-Status ToolRegistry::add(ToolMetadata metadata, Handler&& handler) {
+Status ToolRegistry::add(ToolMetadata metadata, Handler&& handler,
+                         scrydantic::DecodeOptions options) {
   constexpr std::string_view problem =
       scrydantic::tool_handler_diagnostic<Handler, Args, ToolCallContext>();
   static_assert(problem.empty(), problem);
@@ -307,25 +320,27 @@ Status ToolRegistry::add(ToolMetadata metadata, Handler&& handler) {
         .input_schema =
             scrydantic::Json{.text = std::string{scrydantic::input_schema_v<Args>}},
         .invoke = scrydantic::bind_handler<Args, ToolCallContext>(
-            std::forward<Handler>(handler)),
+            std::forward<Handler>(handler), options),
     });
     return add_reflected(std::move(tools));
   }
 }
 
-template <std::meta::info Entity, typename Tools> Status ToolRegistry::add() {
+template <std::meta::info Entity, typename Tools>
+Status ToolRegistry::add(scrydantic::DecodeOptions options) {
   constexpr std::string_view problem =
       scrydantic::tools_diagnostic<Entity, ToolCallContext>("scry::ToolRegistry::add");
   static_assert(problem.empty(), problem);
   if constexpr (!problem.empty()) {
     return {};
   } else {
-    return add_reflected(scrydantic::bind<Entity, ToolCallContext, Tools>());
+    return add_reflected(scrydantic::bind<Entity, ToolCallContext, Tools>(options));
   }
 }
 
 template <typename Toolbox, typename Tools>
-Status ToolRegistry::add(std::shared_ptr<Toolbox> toolbox) {
+Status ToolRegistry::add(std::shared_ptr<Toolbox> toolbox,
+                         scrydantic::DecodeOptions options) {
   constexpr std::string_view problem =
       scrydantic::toolbox_diagnostic<Toolbox, ToolCallContext>();
   static_assert(problem.empty(), problem);
@@ -339,13 +354,13 @@ Status ToolRegistry::add(std::shared_ptr<Toolbox> toolbox) {
       });
     }
     return add_reflected(
-        scrydantic::bind<ToolCallContext, Toolbox, Tools>(std::move(toolbox)));
+        scrydantic::bind<ToolCallContext, Toolbox, Tools>(std::move(toolbox), options));
   }
 }
 
 template <typename Toolbox, typename Tools>
   requires detail::owned_toolbox_candidate<Toolbox>
-Status ToolRegistry::add(Toolbox&& toolbox) {
+Status ToolRegistry::add(Toolbox&& toolbox, scrydantic::DecodeOptions options) {
   constexpr std::string_view problem = detail::owned_toolbox_diagnostic<Toolbox>();
   static_assert(problem.empty(), problem);
   if constexpr (!problem.empty()) {
@@ -354,7 +369,8 @@ Status ToolRegistry::add(Toolbox&& toolbox) {
     // Forwards this call site's view explicitly: a default computed inside this
     // body would be keyed on the class alone.
     using Owned = std::remove_cvref_t<Toolbox>;
-    return add<Owned, Tools>(std::make_shared<Owned>(std::forward<Toolbox>(toolbox)));
+    return add<Owned, Tools>(std::make_shared<Owned>(std::forward<Toolbox>(toolbox)),
+                             options);
   }
 }
 

@@ -37,6 +37,21 @@ struct RatioResult {
   double ratio{};
 };
 
+[[nodiscard]] scrydantic::Status check_even_score(const std::int32_t& score) {
+  if (score % 2 == 0) {
+    return {};
+  }
+  return std::unexpected(scrydantic::rejection("must be even"));
+}
+
+struct CoercedAnswer {
+  [[
+    = scrydantic::range{.min = 1, .max = 5}, = scrydantic::check<&check_even_score>
+  ]] std::int32_t score{};
+  bool ok{};
+  std::vector<std::int32_t> tags{};
+};
+
 struct DirectHandler {
   NestedResult operator()(PresenceArguments) const { return {}; }
 };
@@ -52,7 +67,7 @@ struct ConstExpectedHandler {
 // A reflected handler in the registry's shape, as ToolRegistry::add<Args>() builds
 // it.
 template <typename Args, typename Handler>
-[[nodiscard]] scry::ContextualToolHandler make_tool_handler(Handler&& handler) {
+[[nodiscard]] scry::detail::DispatchedToolHandler make_tool_handler(Handler&& handler) {
   return scry::detail::reflected_handler(
       scrydantic::bind_handler<Args, scry::ToolCallContext>(
           std::forward<Handler>(handler)));
@@ -60,7 +75,7 @@ template <typename Args, typename Handler>
 
 // A dispatchable snapshot holding one reflected handler under the given name.
 [[nodiscard]] scry::detail::ToolSnapshot
-snapshot_of(std::string name, scry::ContextualToolHandler handler) {
+snapshot_of(std::string name, scry::detail::DispatchedToolHandler handler) {
   return {
       std::make_shared<const scry::detail::RegisteredTool>(scry::detail::RegisteredTool{
           .definition =
@@ -284,4 +299,75 @@ TEST_CASE("response_format validators report a rejected answer as invalid_argume
       "JSON text is not valid JSON: unexpected end of input at line 1, column 2";
   CHECK(malformed.error().message == text);
   CHECK(malformed.error().model_message == text);
+}
+
+TEST_CASE("response_format honors DecodeOptions without changing its schema") {
+  constexpr std::string_view expected_schema =
+      scrydantic::input_schema_v<CoercedAnswer>;
+  const scrydantic::Json stringified_scalars{
+      .text = R"({"score":"4","ok":"true","tags":[1,2]})"};
+  const scrydantic::Json stringified_structures{
+      .text = R"({"score":4,"ok":true,"tags":"[1,2]"})"};
+  const scrydantic::Json stringified_both{
+      .text = R"({"score":"4","ok":"true","tags":"[1,2]"})"};
+
+  auto strict = scry::response_format<CoercedAnswer>();
+  CHECK(strict.schema.text == expected_schema);
+  CHECK(strict.validate(
+      scrydantic::Json{.text = R"({"score":4,"ok":true,"tags":[1,2]})"}));
+  const auto strict_scalar = strict.validate(stringified_scalars);
+  REQUIRE_FALSE(strict_scalar);
+  CHECK(strict_scalar.error().category == scry::ErrorCategory::invalid_argument);
+  const auto strict_structure = strict.validate(stringified_structures);
+  REQUIRE_FALSE(strict_structure);
+  CHECK(strict_structure.error().category == scry::ErrorCategory::invalid_argument);
+
+  auto scalars = scry::response_format<CoercedAnswer>({.coerce_scalars = true});
+  CHECK(scalars.schema.text == expected_schema);
+  CHECK(scalars.validate(stringified_scalars));
+  CHECK_FALSE(scalars.validate(stringified_structures));
+
+  // Constraints and check validators still run on coerced values.
+  const auto out_of_range = scalars.validate(
+      scrydantic::Json{.text = R"({"score":"6","ok":"true","tags":[1,2]})"});
+  REQUIRE_FALSE(out_of_range);
+  CHECK(out_of_range.error().category == scry::ErrorCategory::invalid_argument);
+  CHECK(out_of_range.error().model_message == "$.score must be at most 5");
+
+  const auto failed_check = scalars.validate(
+      scrydantic::Json{.text = R"({"score":"3","ok":"true","tags":[1,2]})"});
+  REQUIRE_FALSE(failed_check);
+  CHECK(failed_check.error().category == scry::ErrorCategory::invalid_argument);
+  CHECK(failed_check.error().model_message == "$.score must be even");
+
+  auto structures = scry::response_format<CoercedAnswer>({.coerce_structures = true});
+  CHECK(structures.schema.text == expected_schema);
+  CHECK(structures.validate(stringified_structures));
+  CHECK_FALSE(structures.validate(stringified_scalars));
+
+  auto both = scry::response_format<CoercedAnswer>(
+      {.coerce_scalars = true, .coerce_structures = true});
+  CHECK(both.schema.text == expected_schema);
+  CHECK(both.validate(stringified_both));
+}
+
+TEST_CASE("detail::answered fallback decode honors DecodeOptions") {
+  scry::Completion completion{
+      .structured =
+          scrydantic::Json{.text = R"({"score":"4","ok":"true","tags":"[1,2]"})"},
+  };
+
+  std::optional<scry::detail::AcceptedAnswer<CoercedAnswer>> empty_strict;
+  const auto rejected = scry::detail::answered<CoercedAnswer>(completion, empty_strict);
+  REQUIRE_FALSE(rejected);
+  CHECK(rejected.error().category == scry::ErrorCategory::invalid_argument);
+
+  std::optional<scry::detail::AcceptedAnswer<CoercedAnswer>> empty_coerced;
+  const auto decoded = scry::detail::answered<CoercedAnswer>(
+      std::move(completion), empty_coerced,
+      {.coerce_scalars = true, .coerce_structures = true});
+  REQUIRE(decoded);
+  CHECK(decoded->value.score == 4);
+  CHECK(decoded->value.ok);
+  CHECK(decoded->value.tags == std::vector<std::int32_t>{1, 2});
 }
