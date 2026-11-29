@@ -276,6 +276,44 @@ TEST_CASE("tool argument byte limit is exact and checked before dispatch") {
   }
 }
 
+TEST_CASE("tool argument byte limit counts the canonical text") {
+  auto tools = tool_policy();
+
+  SECTION("a short spelling that canonicalizes past the limit is rejected") {
+    // 10 raw bytes, canonically `{"v":1000000000000000}`: 22 bytes.
+    tools.max_argument_bytes = 21;
+    auto machine = make_machine(retry_policy(), tools);
+    begin(machine);
+    const auto transition = machine.apply(ModelCompleted{
+        .response = tool_response({tool_call("call-1", "tool", R"({"v":1e15})")}),
+    });
+    CHECK(only_command<PublishError>(transition).error.category ==
+          scry::ErrorCategory::resource_limit);
+  }
+
+  SECTION("the same arguments fit a limit of their canonical size") {
+    tools.max_argument_bytes = 22;
+    auto machine = make_machine(retry_policy(), tools);
+    begin(machine);
+    const auto transition = machine.apply(ModelCompleted{
+        .response = tool_response({tool_call("call-1", "tool", R"({"v":1e15})")}),
+    });
+    CHECK(only_command<PublishToolCall>(transition).call.arguments.text ==
+          R"({"v":1000000000000000})");
+  }
+
+  SECTION("whitespace past the limit that canonicalizes within it is accepted") {
+    tools.max_argument_bytes = 7;
+    auto machine = make_machine(retry_policy(), tools);
+    begin(machine);
+    const auto transition = machine.apply(ModelCompleted{
+        .response = tool_response({tool_call("call-1", "tool", "{ \"a\" : 1 }")}),
+    });
+    CHECK(only_command<PublishToolCall>(transition).call.arguments.text ==
+          R"({"a":1})");
+  }
+}
+
 // An object whose member `a` nests arrays to a total depth of `depth`.
 [[nodiscard]] std::string nested_arguments(const std::size_t depth) {
   return "{\"a\":" + std::string(depth - 1, '[') + std::string(depth - 1, ']') + "}";
