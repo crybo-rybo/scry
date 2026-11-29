@@ -107,6 +107,18 @@ struct ToolManifest {
   return {};
 }
 
+// The one-entry batch a dynamic registration submits. ToolEntry is move-only, so
+// the vector cannot be brace-initialized.
+[[nodiscard]] std::vector<detail::ToolEntry>
+single_entry(ToolDefinition definition, detail::DispatchedToolHandler handler) {
+  std::vector<detail::ToolEntry> entries{};
+  entries.push_back(detail::ToolEntry{
+      .definition = std::move(definition),
+      .handler = std::move(handler),
+  });
+  return entries;
+}
+
 } // namespace
 
 Status ToolRegistry::Impl::add(std::vector<detail::ToolEntry> entries) {
@@ -168,22 +180,14 @@ ToolRegistry::ToolRegistry(ToolRegistry&&) noexcept = default;
 ToolRegistry& ToolRegistry::operator=(ToolRegistry&&) noexcept = default;
 
 Status ToolRegistry::add_dynamic(ToolDefinition definition, ToolHandler handler) {
-  std::vector<detail::ToolEntry> entries{};
-  entries.push_back(detail::ToolEntry{
-      .definition = std::move(definition),
-      .handler = detail::to_dispatched_handler(std::move(handler)),
-  });
-  return add_all(std::move(entries));
+  return add_all(single_entry(std::move(definition),
+                              detail::to_dispatched_handler(std::move(handler))));
 }
 
 Status ToolRegistry::add_dynamic(ToolDefinition definition,
                                  ContextualToolHandler handler) {
-  std::vector<detail::ToolEntry> entries{};
-  entries.push_back(detail::ToolEntry{
-      .definition = std::move(definition),
-      .handler = detail::to_dispatched_handler(std::move(handler)),
-  });
-  return add_all(std::move(entries));
+  return add_all(single_entry(std::move(definition),
+                              detail::to_dispatched_handler(std::move(handler))));
 }
 
 Status
