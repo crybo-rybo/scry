@@ -66,6 +66,7 @@ tools.add<^^weather>();          // one function
 tools.add<^^weather_tools>();    // every annotated function in a namespace
 tools.add(Greenhouse{});         // every annotated member function of an object
 tools.add(shared_greenhouse);    // the same, through a std::shared_ptr you also hold
+tools.add(scrydantic::bind<^^weather>()); // pre-bound scrydantic::BoundTool(s)
 ```
 
 Each `add()` returns a `scry::Status`, and registers all of its tools or none.

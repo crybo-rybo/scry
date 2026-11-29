@@ -24,10 +24,12 @@ struct RegisteredTool final {
 [[nodiscard]] DispatchedToolHandler
 to_dispatched_handler(ContextualToolHandler handler);
 
-// A reflected tool's handler in the registry's shape. Scrydantic reports a
-// failure without a category, and every reflected failure, whether the handler's
-// own or the codec's, is a tool failure here, so it becomes ErrorCategory::tool
-// with its host and model texts unchanged.
+// A reflected or pre-bound tool's handler in the registry's shape. Scrydantic
+// reports a failure without a category, and every reflected failure, whether
+// the handler's own or the codec's, is a tool failure here, so it becomes
+// ErrorCategory::tool with its host and model texts unchanged.
+[[nodiscard]] DispatchedToolHandler
+reflected_handler(scrydantic::ToolFunction<> handler);
 [[nodiscard]] DispatchedToolHandler
 reflected_handler(scrydantic::ToolFunction<ToolCallContext> handler);
 

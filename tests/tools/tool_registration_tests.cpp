@@ -200,7 +200,7 @@ struct Unrelated {
   if (value % 2 == 0) {
     return {};
   }
-  return std::unexpected(scrydantic::rejection("must be even"));
+  return scrydantic::fail("must be even");
 }
 
 struct CoercedArguments {
@@ -325,14 +325,61 @@ namespace alerts {
 }
 
 } // namespace alerts
+
+// Context-supplied parameters via scrydantic::supplier<Param, scry::ToolCallContext>.
+struct CallBadge {
+  std::string label;
+};
+
+struct FirstRoundOnly {
+  std::uint32_t round{};
+};
+
 } // namespace registration
+
+template <>
+struct scrydantic::supplier<registration::CallBadge, scry::ToolCallContext> {
+  static registration::CallBadge supply(const scry::ToolCallContext& context) {
+    return {.label =
+                std::string{context.call_id} + ":" + std::to_string(context.round)};
+  }
+};
+
+template <>
+struct scrydantic::supplier<registration::FirstRoundOnly, scry::ToolCallContext> {
+  static scrydantic::Result<registration::FirstRoundOnly>
+  supply(const scry::ToolCallContext& context) {
+    if (context.round > 1) {
+      return scrydantic::fail("tool is only allowed in round 1",
+                              "refused call in round " + std::to_string(context.round));
+    }
+    return registration::FirstRoundOnly{.round = context.round};
+  }
+};
+
+namespace registration::supplied {
+
+[[= scrydantic::tool{"Tag a message with the call badge"}]] inline std::string
+    stamp(std::string note, const CallBadge& badge) {
+  return badge.label + ":" + note;
+}
+
+[[= scrydantic::tool{"Run only on the first round"}]] inline std::uint32_t
+    first_only(const FirstRoundOnly guard, std::string note) {
+  static_cast<void>(note);
+  return guard.round;
+}
+
+} // namespace registration::supplied
 
 namespace {
 
 // Invokes a registered tool the way dispatch does, naming the call it stands in
 // for. The snapshot is released on return, so it never extends a toolbox's life.
-[[nodiscard]] scry::Result<scrydantic::Json>
-call(scry::ToolRegistry& registry, const std::string_view name, std::string arguments) {
+[[nodiscard]] scry::Result<scrydantic::Json> call(scry::ToolRegistry& registry,
+                                                  const std::string_view name,
+                                                  std::string arguments,
+                                                  const std::uint32_t round = 2) {
   const auto snapshot = scry::detail::ToolRegistryAccess::snapshot(registry).entries;
   const auto* tool = scry::detail::find_tool(*snapshot, name);
   REQUIRE(tool != nullptr);
@@ -340,7 +387,7 @@ call(scry::ToolRegistry& registry, const std::string_view name, std::string argu
       scry::ToolCallContext{
           .call_id = "call-1",
           .tool_name = tool->definition.name,
-          .round = 2,
+          .round = round,
       },
       scrydantic::Json{.text = std::move(arguments)});
 }
@@ -779,4 +826,192 @@ TEST_CASE("class and enum description, format, and deprecated reach manifests an
 
   const auto format = scry::response_format<registration::AlertReport>();
   CHECK(format.schema.text == expected_schema);
+}
+
+TEST_CASE("scrydantic::supplier fills parameters from ToolCallContext and forwards "
+          "refusals") {
+  scry::ToolRegistry registry;
+  REQUIRE(registry.add<^^registration::supplied>());
+
+  // Supplied parameters are omitted from the generated JSON schema.
+  CHECK(
+      schema_of(registry, "stamp") ==
+      R"({"additionalProperties":false,"properties":{"note":{"type":"string"}},"required":["note"],"type":"object"})");
+  CHECK(
+      schema_of(registry, "first_only") ==
+      R"({"additionalProperties":false,"properties":{"note":{"type":"string"}},"required":["note"],"type":"object"})");
+
+  const auto stamped = call(registry, "stamp", R"({"note":"hello"})");
+  REQUIRE(stamped);
+  CHECK(stamped->text == R"("call-1:2:hello")");
+
+  // Fallible supplier admits round 1 and refuses round 2 before the tool runs.
+  const auto admitted = call(registry, "first_only", R"({"note":"early"})", 1);
+  REQUIRE(admitted);
+  CHECK(admitted->text == "1");
+
+  const auto refused = call(registry, "first_only", R"({"note":"late"})", 2);
+  REQUIRE_FALSE(refused);
+  CHECK(refused.error().category == scry::ErrorCategory::tool);
+  CHECK(refused.error().model_message == "tool is only allowed in round 1");
+  CHECK(refused.error().message == "refused call in round 2");
+}
+
+TEST_CASE("ToolRegistry::add accepts pre-bound Scrydantic tools and batches") {
+  scry::ToolRegistry registry;
+
+  // Context-free batch from scrydantic::bind<Entity>().
+  REQUIRE(registry.add(scrydantic::bind<^^registration::garden>()));
+  CHECK(registry.size() == 1);
+  const auto watered = call(registry, "water", R"({"bed":2,"liters":3})");
+  REQUIRE(watered);
+  CHECK(watered->text == "23");
+
+  // Single context-free BoundTool built around a const JsonView& ToolFunction,
+  // with a non-canonical schema that registration canonicalizes.
+  REQUIRE(registry.add(scrydantic::BoundTool<>{
+      .name = "inspect",
+      .description = "Double a non-negative integer argument",
+      .input_schema =
+          scrydantic::Json{
+              .text = R"({"type":"object","properties":{"n":{"type":"integer"}}})"},
+      .invoke =
+          [](const scrydantic::JsonView& args) -> scrydantic::Result<scrydantic::Json> {
+        const auto value = args.size() == 1 ? args.find("n") : std::nullopt;
+        const auto parsed = value ? value->unsigned_integer() : std::nullopt;
+        if (!parsed) {
+          return scrydantic::fail("n must be a non-negative integer",
+                                  "host diagnostic: invalid n");
+        }
+        return scrydantic::encode(*parsed * 2);
+      },
+  }));
+  CHECK(schema_of(registry, "inspect") ==
+        R"({"properties":{"n":{"type":"integer"}},"type":"object"})");
+  const auto inspected = call(registry, "inspect", R"({"n":7})");
+  REQUIRE(inspected);
+  CHECK(inspected->text == "14");
+  const auto bad_inspect = call(registry, "inspect", R"({"n":"oops"})");
+  REQUIRE_FALSE(bad_inspect);
+  CHECK(bad_inspect.error().category == scry::ErrorCategory::tool);
+  CHECK(bad_inspect.error().model_message == "n must be a non-negative integer");
+  CHECK(bad_inspect.error().message == "host diagnostic: invalid n");
+
+  // Context-bearing batch released from a scrydantic::ToolSet<ToolCallContext>.
+  auto set = scrydantic::ToolSet<scry::ToolCallContext>::make(
+      scrydantic::bind<^^registration::supplied, scry::ToolCallContext>());
+  REQUIRE(set);
+  REQUIRE(registry.add(set->release()));
+  const auto stamped = call(registry, "stamp", R"({"note":"via-toolset"})");
+  REQUIRE(stamped);
+  CHECK(stamped->text == R"("call-1:2:via-toolset")");
+
+  // Single context-bearing BoundTool.
+  REQUIRE(registry.add(scrydantic::BoundTool<scry::ToolCallContext>{
+      .name = "who",
+      .description = "Report the call identifier",
+      .input_schema = scrydantic::Json{.text = R"({"type":"object"})"},
+      .invoke = [](const scry::ToolCallContext& ctx, const scrydantic::JsonView&)
+          -> scrydantic::Result<scrydantic::Json> {
+        return scrydantic::encode(ctx.call_id);
+      },
+  }));
+  const auto who = call(registry, "who", R"({})");
+  REQUIRE(who);
+  CHECK(who->text == R"("call-1")");
+
+  // Empty batch is a no-op on an active registry.
+  const auto before = registry.size();
+  REQUIRE(registry.add(std::vector<scrydantic::BoundTool<>>{}));
+  REQUIRE(registry.add(std::vector<scrydantic::BoundTool<scry::ToolCallContext>>{}));
+  CHECK(registry.size() == before);
+
+  // Validation failures: empty handler (both context shapes), empty name,
+  // malformed or non-object schema, existing duplicate, and intra-batch duplicate.
+  const auto noop_void =
+      [](const scrydantic::JsonView&) -> scrydantic::Result<scrydantic::Json> {
+    return scrydantic::Json{.text = "{}"};
+  };
+
+  const auto missing_void_handler = registry.add(scrydantic::BoundTool<>{
+      .name = "unhandled_void",
+      .description = "No invoke",
+      .input_schema = scrydantic::Json{.text = R"({"type":"object"})"},
+  });
+  REQUIRE_FALSE(missing_void_handler);
+  CHECK(missing_void_handler.error().category == scry::ErrorCategory::invalid_argument);
+
+  const auto missing_ctx_handler =
+      registry.add(scrydantic::BoundTool<scry::ToolCallContext>{
+          .name = "unhandled_ctx",
+          .description = "No invoke",
+          .input_schema = scrydantic::Json{.text = R"({"type":"object"})"},
+      });
+  REQUIRE_FALSE(missing_ctx_handler);
+  CHECK(missing_ctx_handler.error().category == scry::ErrorCategory::invalid_argument);
+
+  const auto empty_name = registry.add(scrydantic::BoundTool<>{
+      .name = "",
+      .description = "Nameless",
+      .input_schema = scrydantic::Json{.text = R"({"type":"object"})"},
+      .invoke = noop_void,
+  });
+  REQUIRE_FALSE(empty_name);
+  CHECK(empty_name.error().category == scry::ErrorCategory::invalid_argument);
+
+  for (const std::string_view bad_schema : {"{", "[]"}) {
+    const auto invalid_schema = registry.add(scrydantic::BoundTool<>{
+        .name = "bad_schema",
+        .description = "Bad schema",
+        .input_schema = scrydantic::Json{.text = std::string{bad_schema}},
+        .invoke = noop_void,
+    });
+    REQUIRE_FALSE(invalid_schema);
+    CHECK(invalid_schema.error().category == scry::ErrorCategory::invalid_argument);
+  }
+
+  std::vector<scrydantic::BoundTool<>> existing_dup_batch{};
+  existing_dup_batch.push_back(scrydantic::BoundTool<>{
+      .name = "fresh",
+      .description = "Valid first entry",
+      .input_schema = scrydantic::Json{.text = R"({"type":"object"})"},
+      .invoke = noop_void,
+  });
+  existing_dup_batch.push_back(scrydantic::BoundTool<>{
+      .name = "water", // duplicate of an already-registered tool
+      .description = "Duplicate second entry",
+      .input_schema = scrydantic::Json{.text = R"({"type":"object"})"},
+      .invoke = noop_void,
+  });
+  const auto existing_dup = registry.add(std::move(existing_dup_batch));
+  REQUIRE_FALSE(existing_dup);
+  CHECK(existing_dup.error().category == scry::ErrorCategory::invalid_argument);
+  CHECK(registry.size() == before);
+  CHECK_FALSE(registry.contains("fresh"));
+
+  std::vector<scrydantic::BoundTool<>> intra_dup_batch{};
+  intra_dup_batch.push_back(scrydantic::BoundTool<>{
+      .name = "twin",
+      .description = "First twin",
+      .input_schema = scrydantic::Json{.text = R"({"type":"object"})"},
+      .invoke = noop_void,
+  });
+  intra_dup_batch.push_back(scrydantic::BoundTool<>{
+      .name = "twin",
+      .description = "Second twin",
+      .input_schema = scrydantic::Json{.text = R"({"type":"object"})"},
+      .invoke = noop_void,
+  });
+  const auto intra_dup = registry.add(std::move(intra_dup_batch));
+  REQUIRE_FALSE(intra_dup);
+  CHECK(intra_dup.error().category == scry::ErrorCategory::invalid_argument);
+  CHECK(registry.size() == before);
+  CHECK_FALSE(registry.contains("twin"));
+
+  // A moved-from (inactive) registry rejects even an empty batch.
+  scry::ToolRegistry moved_into = std::move(registry);
+  const auto inactive = registry.add(std::vector<scrydantic::BoundTool<>>{});
+  REQUIRE_FALSE(inactive);
+  CHECK(inactive.error().category == scry::ErrorCategory::invalid_state);
+  CHECK(moved_into.size() == before);
 }

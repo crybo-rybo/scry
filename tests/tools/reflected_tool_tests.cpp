@@ -41,7 +41,7 @@ struct RatioResult {
   if (score % 2 == 0) {
     return {};
   }
-  return std::unexpected(scrydantic::rejection("must be even"));
+  return scrydantic::fail("must be even");
 }
 
 struct CoercedAnswer {

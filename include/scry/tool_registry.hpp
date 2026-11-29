@@ -29,11 +29,23 @@ template <typename Type> inline constexpr bool is_shared_ptr_v = false;
 template <typename Type>
 inline constexpr bool is_shared_ptr_v<std::shared_ptr<Type>> = true;
 
-// add(Toolbox&&) takes any class object other than a shared_ptr, which has its
-// own overload; whether it is a valid toolbox is reported by a diagnostic.
+template <typename Type> inline constexpr bool is_bound_tool_v = false;
+template <typename Context>
+inline constexpr bool is_bound_tool_v<scrydantic::BoundTool<Context>> = true;
+
+template <typename Type> inline constexpr bool is_bound_tool_vector_v = false;
+template <typename Context>
+inline constexpr bool
+    is_bound_tool_vector_v<std::vector<scrydantic::BoundTool<Context>>> = true;
+
+// add(Toolbox&&) takes any class object other than a shared_ptr or a pre-bound
+// Scrydantic tool (or batch of them), each of which has its own overload;
+// whether it is a valid toolbox is reported by a diagnostic.
 template <typename Type>
 concept owned_toolbox_candidate = std::is_class_v<std::remove_cvref_t<Type>> &&
-                                  !is_shared_ptr_v<std::remove_cvref_t<Type>>;
+                                  !is_shared_ptr_v<std::remove_cvref_t<Type>> &&
+                                  !is_bound_tool_v<std::remove_cvref_t<Type>> &&
+                                  !is_bound_tool_vector_v<std::remove_cvref_t<Type>>;
 
 // `text` after the name of `Type`, as a string that outlives constant evaluation.
 template <typename Type>
@@ -66,8 +78,9 @@ template <typename Passed> consteval std::string_view owned_toolbox_diagnostic()
 /// the argument schema, the argument decoder (strict by default), and the result
 /// encoder from the declaration, and the registry holds the result. add() takes a typed
 /// argument aggregate and a callable, a function annotated with scrydantic::tool, every
-/// such function of a namespace, or a toolbox object whose annotated member functions
-/// become tools bound to it. add_dynamic() is the escape hatch for tools known only at
+/// such function of a namespace, a toolbox object whose annotated member functions
+/// become tools bound to it, or pre-bound scrydantic::BoundTool values and batches.
+/// add_dynamic() is the escape hatch for tools known only at
 /// runtime, such as bridged or scripted ones: a hand-written JSON schema and a handler
 /// that takes and returns JSON.
 ///
@@ -149,16 +162,19 @@ public:
   /// `[[= scrydantic::tool{"description"}]]`; `tools.add<^^npc_tools>()`
   /// registers every function so declared directly in that namespace, in
   /// declaration order. A tool is named after the function unless a
-  /// scrydantic::name annotation overrides it. Its parameters, after an
-  /// optional leading const ToolCallContext&, are either nothing (the tool takes
-  /// `{}`), one plain aggregate (the argument object, as for add<Args>()), or any
-  /// other list of named parameters of supported types, which is synthesized into
-  /// an argument object with one member per parameter. Such a parameter takes the
-  /// annotations a member takes, such as scrydantic::description and
-  /// scrydantic::range, and one with a default argument is optional: a call that
-  /// leaves it out uses the default. It returns what an add<Args>() handler may
-  /// return. A function that breaks these rules fails
-  /// to compile with its name and the reason.
+  /// scrydantic::name annotation overrides it. Its parameters, aside from an
+  /// optional leading const ToolCallContext& and any parameter whose type has a
+  /// scrydantic::supplier<Parameter, ToolCallContext> specialization (filled
+  /// from the call context in any position, omitted from the schema, and able
+  /// to refuse a call with scrydantic::fail()), are either nothing (the tool
+  /// takes `{}`), one plain aggregate (the argument object, as for add<Args>()),
+  /// or any other list of named parameters of supported types, which is
+  /// synthesized into an argument object with one member per parameter. Such a
+  /// parameter takes the annotations a member takes, such as
+  /// scrydantic::description and scrydantic::range, and one with a default
+  /// argument is optional: a call that leaves it out uses the default. It
+  /// returns what an add<Args>() handler may return. A function that breaks
+  /// these rules fails to compile with its name and the reason.
   /// Registration reads the declarations that precede the call in the calling
   /// translation unit: a namespace is open, so the tools registered are the ones
   /// declared in it before the call, and a function's name, description, and
@@ -231,6 +247,50 @@ public:
     requires detail::owned_toolbox_candidate<Toolbox>
   [[nodiscard]] Status add(Toolbox&& toolbox, scrydantic::DecodeOptions options = {});
 
+  /// Registers one pre-bound Scrydantic tool that takes no call context.
+  ///
+  /// Accepts a BoundTool<> moved out of scrydantic::bind() or
+  /// scrydantic::ToolSet<>::release(), or built around
+  /// scrydantic::bind_handler() or a hand-written scrydantic::ToolFunction<>
+  /// (including one that takes const scrydantic::JsonView&). Its input_schema
+  /// must be a valid JSON object and its handler must be non-empty; any
+  /// BoundTool::output_schema is ignored, and any scrydantic::Error the handler
+  /// returns reaches dispatch as ErrorCategory::tool.
+  /// @param tool Bound tool to adopt.
+  /// @return Success, an immediate validation/duplicate-name error, or
+  /// ErrorCategory::invalid_state for an inactive registry.
+  [[nodiscard]] Status add(scrydantic::BoundTool<> tool);
+
+  /// Registers a batch of pre-bound Scrydantic tools that take no call context.
+  ///
+  /// Accepts the output of scrydantic::bind<Entity>(),
+  /// scrydantic::bind(shared_ptr), or scrydantic::ToolSet<>::release() directly,
+  /// so modules that bind tools against Scrydantic alone can register them here
+  /// atomically. Any BoundTool::output_schema is ignored.
+  /// @param tools Bound tools to adopt, in registration order.
+  /// @return Success, an immediate validation/duplicate-name error, or
+  /// ErrorCategory::invalid_state for an inactive registry. Registered all or nothing.
+  [[nodiscard]] Status add(std::vector<scrydantic::BoundTool<>> tools);
+
+  /// Registers one pre-bound Scrydantic tool that receives ToolCallContext.
+  ///
+  /// Identical to add(scrydantic::BoundTool<>), forwarding each call's
+  /// ToolCallContext to tool.invoke.
+  /// @param tool Bound tool to adopt.
+  /// @return Success, an immediate validation/duplicate-name error, or
+  /// ErrorCategory::invalid_state for an inactive registry.
+  [[nodiscard]] Status add(scrydantic::BoundTool<ToolCallContext> tool);
+
+  /// Registers a batch of pre-bound Scrydantic tools that receive ToolCallContext.
+  ///
+  /// Accepts the output of scrydantic::bind<Entity, ToolCallContext>(),
+  /// scrydantic::bind<ToolCallContext>(shared_ptr), or
+  /// scrydantic::ToolSet<ToolCallContext>::release() directly.
+  /// @param tools Bound tools to adopt, in registration order.
+  /// @return Success, an immediate validation/duplicate-name error, or
+  /// ErrorCategory::invalid_state for an inactive registry. Registered all or nothing.
+  [[nodiscard]] Status add(std::vector<scrydantic::BoundTool<ToolCallContext>> tools);
+
   /// Registers a dynamic tool: a hand-written schema and a JSON handler.
   ///
   /// This is the escape hatch for tools that exist only at runtime, such as ones
@@ -294,11 +354,6 @@ private:
   // inserts them all; a failure inserts none.
   [[nodiscard]] Status add_all(std::vector<detail::ToolEntry> entries);
 
-  // Registers reflected tools through add_all(). Their handlers' Scrydantic
-  // errors reach dispatch as ErrorCategory::tool errors.
-  [[nodiscard]] Status
-  add_reflected(std::vector<scrydantic::BoundTool<ToolCallContext>> tools);
-
   std::unique_ptr<Impl> impl_;
 
   friend class detail::ToolRegistryAccess;
@@ -313,8 +368,7 @@ Status ToolRegistry::add(ToolMetadata metadata, Handler&& handler,
   if constexpr (!problem.empty()) {
     return {};
   } else {
-    std::vector<scrydantic::BoundTool<ToolCallContext>> tools{};
-    tools.push_back(scrydantic::BoundTool<ToolCallContext>{
+    return add(scrydantic::BoundTool<ToolCallContext>{
         .name = std::move(metadata.name),
         .description = std::move(metadata.description),
         .input_schema =
@@ -322,7 +376,6 @@ Status ToolRegistry::add(ToolMetadata metadata, Handler&& handler,
         .invoke = scrydantic::bind_handler<Args, ToolCallContext>(
             std::forward<Handler>(handler), options),
     });
-    return add_reflected(std::move(tools));
   }
 }
 
@@ -334,7 +387,7 @@ Status ToolRegistry::add(scrydantic::DecodeOptions options) {
   if constexpr (!problem.empty()) {
     return {};
   } else {
-    return add_reflected(scrydantic::bind<Entity, ToolCallContext, Tools>(options));
+    return add(scrydantic::bind<Entity, ToolCallContext, Tools>(options));
   }
 }
 
@@ -353,7 +406,7 @@ Status ToolRegistry::add(std::shared_ptr<Toolbox> toolbox,
           .message = "toolbox must not be null",
       });
     }
-    return add_reflected(
+    return add(
         scrydantic::bind<ToolCallContext, Toolbox, Tools>(std::move(toolbox), options));
   }
 }

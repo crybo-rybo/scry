@@ -131,7 +131,25 @@ static_assert(requires(scry::Harness& harness, scry::Conversation& conversation,
   {
     registry.add(contract::Toolbox{}, {.coerce_scalars = true})
   } -> std::same_as<scry::Status>;
+  { registry.add(scrydantic::BoundTool<>{}) } -> std::same_as<scry::Status>;
+  {
+    registry.add(std::vector<scrydantic::BoundTool<>>{})
+  } -> std::same_as<scry::Status>;
+  {
+    registry.add(scrydantic::BoundTool<scry::ToolCallContext>{})
+  } -> std::same_as<scry::Status>;
+  {
+    registry.add(std::vector<scrydantic::BoundTool<scry::ToolCallContext>>{})
+  } -> std::same_as<scry::Status>;
 });
+
+// Pre-bound tools for an unrelated context type must not match add() or fall
+// through to the owned-toolbox overload.
+template <typename Arg>
+concept registry_accepts_add =
+    requires(scry::ToolRegistry& registry, Arg arg) { registry.add(std::move(arg)); };
+static_assert(!registry_accepts_add<scrydantic::BoundTool<int>>);
+static_assert(!registry_accepts_add<std::vector<scrydantic::BoundTool<int>>>);
 
 // The structured sends have their own names, so `{}` as the third argument of
 // send() names the callbacks and is not ambiguous.
