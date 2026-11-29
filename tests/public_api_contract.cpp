@@ -313,5 +313,5 @@ int main() {
     return 1;
   }
 
-  return scry::version == "0.10.0" ? 0 : 1;
+  return scry::version == "0.11.0" ? 0 : 1;
 }
