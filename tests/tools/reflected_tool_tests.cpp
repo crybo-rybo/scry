@@ -67,7 +67,7 @@ struct ConstExpectedHandler {
 // A reflected handler in the registry's shape, as ToolRegistry::add<Args>() builds
 // it.
 template <typename Args, typename Handler>
-[[nodiscard]] scry::ContextualToolHandler make_tool_handler(Handler&& handler) {
+[[nodiscard]] scry::detail::DispatchedToolHandler make_tool_handler(Handler&& handler) {
   return scry::detail::reflected_handler(
       scrydantic::bind_handler<Args, scry::ToolCallContext>(
           std::forward<Handler>(handler)));
@@ -75,7 +75,7 @@ template <typename Args, typename Handler>
 
 // A dispatchable snapshot holding one reflected handler under the given name.
 [[nodiscard]] scry::detail::ToolSnapshot
-snapshot_of(std::string name, scry::ContextualToolHandler handler) {
+snapshot_of(std::string name, scry::detail::DispatchedToolHandler handler) {
   return {
       std::make_shared<const scry::detail::RegisteredTool>(scry::detail::RegisteredTool{
           .definition =

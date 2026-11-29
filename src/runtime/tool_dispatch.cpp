@@ -57,7 +57,7 @@ successful_result(const ToolCallBlock& call, const scrydantic::Json& value,
 }
 
 [[nodiscard]] Result<ToolResultBlock>
-dispatch_tool_handler(ContextualToolHandler& handler, const ToolCallBlock& call,
+dispatch_tool_handler(DispatchedToolHandler& handler, const ToolCallBlock& call,
                       const ToolCallContext& context,
                       const std::size_t max_result_bytes,
                       std::optional<Error>* const handler_error) {

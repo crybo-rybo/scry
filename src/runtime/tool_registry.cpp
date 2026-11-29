@@ -15,26 +15,38 @@
 
 namespace scry::detail {
 
-ContextualToolHandler to_contextual_handler(ToolHandler handler) {
+DispatchedToolHandler to_dispatched_handler(ToolHandler handler) {
   if (!handler) {
     return {};
   }
-  return ContextualToolHandler{
+  return DispatchedToolHandler{
       [inner = std::move(handler)](const ToolCallContext&,
-                                   scrydantic::Json input) mutable {
-        return inner(std::move(input));
+                                   const scrydantic::Json& input) mutable {
+        return inner(input);
       }};
 }
 
-ContextualToolHandler
+DispatchedToolHandler to_dispatched_handler(ContextualToolHandler handler) {
+  if (!handler) {
+    return {};
+  }
+  return DispatchedToolHandler{
+      [inner = std::move(handler)](const ToolCallContext& context,
+                                   const scrydantic::Json& input) mutable {
+        return inner(context, input);
+      }};
+}
+
+DispatchedToolHandler
 reflected_handler(scrydantic::ToolFunction<ToolCallContext> handler) {
   if (!handler) {
     return {};
   }
-  return ContextualToolHandler{
-      [inner = std::move(handler)](const ToolCallContext& context,
-                                   scrydantic::Json input) -> Result<scrydantic::Json> {
-        auto result = inner(context, std::move(input));
+  return DispatchedToolHandler{
+      [inner = std::move(handler)](
+          const ToolCallContext& context,
+          const scrydantic::Json& input) -> Result<scrydantic::Json> {
+        auto result = inner(context, std::string_view{input.text});
         if (!result) {
           return std::unexpected(tool_error(std::move(result.error())));
         }
@@ -156,8 +168,12 @@ ToolRegistry::ToolRegistry(ToolRegistry&&) noexcept = default;
 ToolRegistry& ToolRegistry::operator=(ToolRegistry&&) noexcept = default;
 
 Status ToolRegistry::add_dynamic(ToolDefinition definition, ToolHandler handler) {
-  return add_dynamic(std::move(definition),
-                     detail::to_contextual_handler(std::move(handler)));
+  std::vector<detail::ToolEntry> entries{};
+  entries.push_back(detail::ToolEntry{
+      .definition = std::move(definition),
+      .handler = detail::to_dispatched_handler(std::move(handler)),
+  });
+  return add_all(std::move(entries));
 }
 
 Status ToolRegistry::add_dynamic(ToolDefinition definition,
@@ -165,7 +181,7 @@ Status ToolRegistry::add_dynamic(ToolDefinition definition,
   std::vector<detail::ToolEntry> entries{};
   entries.push_back(detail::ToolEntry{
       .definition = std::move(definition),
-      .handler = std::move(handler),
+      .handler = detail::to_dispatched_handler(std::move(handler)),
   });
   return add_all(std::move(entries));
 }

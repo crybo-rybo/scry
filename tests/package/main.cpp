@@ -27,7 +27,7 @@ int main() {
     return 2;
   }
   auto bound = scrydantic::bind<^^tools>();
-  auto echoed = bound.front().invoke(scrydantic::Json{.text = R"({"label":"ok"})"});
+  auto echoed = bound.front().invoke(R"({"label":"ok"})");
   if (!echoed || echoed->text != R"("ok")") {
     return 3;
   }
