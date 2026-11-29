@@ -78,8 +78,9 @@ namespace {
 }
 
 [[nodiscard]] Status validate_anthropic_sampling(const SamplingConfig& sampling) {
-  if (!std::isfinite(sampling.temperature) || sampling.temperature < 0.0 ||
-      sampling.temperature > 1.0) {
+  if (sampling.temperature &&
+      (!std::isfinite(*sampling.temperature) || *sampling.temperature < 0.0 ||
+       *sampling.temperature > 1.0)) {
     return invalid("Anthropic temperature must be finite and between 0 and 1");
   }
   if (sampling.top_p && (!std::isfinite(*sampling.top_p) || *sampling.top_p <= 0.0 ||
@@ -100,8 +101,9 @@ namespace {
 }
 
 [[nodiscard]] Status validate_openai_sampling(const SamplingConfig& sampling) {
-  if (!std::isfinite(sampling.temperature) || sampling.temperature < 0.0 ||
-      sampling.temperature > 2.0) {
+  if (sampling.temperature &&
+      (!std::isfinite(*sampling.temperature) || *sampling.temperature < 0.0 ||
+       *sampling.temperature > 2.0)) {
     return invalid("OpenAI temperature must be finite and between 0 and 2");
   }
   if (sampling.top_p && (!std::isfinite(*sampling.top_p) || *sampling.top_p < 0.0 ||

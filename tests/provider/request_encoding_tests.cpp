@@ -4,6 +4,7 @@
 
 #include <catch2/catch_test_macros.hpp>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -137,11 +138,48 @@ TEST_CASE("request encoders omit the options a request leaves unset") {
   CHECK(
       canonical(encoded_body(anthropic_config(), request)) ==
       canonical(
-          R"({"max_tokens":16,"messages":[{"content":[{"text":"","type":"text"}],"role":"user"}],"model":"claude-test","stream":true,"temperature":1})"));
+          R"({"max_tokens":16,"messages":[{"content":[{"text":"","type":"text"}],"role":"user"}],"model":"claude-test","stream":true})"));
   CHECK(
       canonical(encoded_body(openai_config(), request)) ==
       canonical(
-          R"({"max_tokens":16,"messages":[{"content":"","role":"user"}],"model":"chat-model","stream":true,"stream_options":{"include_usage":true},"temperature":1})"));
+          R"({"max_tokens":16,"messages":[{"content":"","role":"user"}],"model":"chat-model","stream":true,"stream_options":{"include_usage":true}})"));
+}
+
+TEST_CASE("request encoders serialize temperature canonically when set and omit it "
+          "when unset") {
+  auto make_request = [](const std::optional<double> temperature) {
+    return ModelRequest{
+        .messages = {Message{.role = Role::user, .content = {TextBlock{.text = "hi"}}}},
+        .sampling = SamplingConfig{.temperature = temperature, .max_tokens = 16},
+    };
+  };
+
+  for (const auto& config : {anthropic_config(), openai_config()}) {
+    INFO(config.model);
+    CHECK_FALSE(json_view(encoded_body(config, make_request(std::nullopt)))
+                    .find("temperature")
+                    .has_value());
+    for (const auto& [value, expected] : {std::pair{0.0, std::string_view{"0"}},
+                                          std::pair{0.25, std::string_view{"0.25"}},
+                                          std::pair{1.0, std::string_view{"1"}}}) {
+      const auto body = encoded_body(config, make_request(value));
+      const auto field = json_view(body).find("temperature");
+      REQUIRE(field);
+      CHECK(field->to_json().text == expected);
+      CHECK(body.find(std::string{R"("temperature":)"} + std::string{expected}) !=
+            std::string::npos);
+    }
+  }
+
+  for (const auto& [value, expected] : {std::pair{1.5, std::string_view{"1.5"}},
+                                        std::pair{2.0, std::string_view{"2"}}}) {
+    const auto body = encoded_body(openai_config(), make_request(value));
+    const auto field = json_view(body).find("temperature");
+    REQUIRE(field);
+    CHECK(field->to_json().text == expected);
+    CHECK(body.find(std::string{R"("temperature":)"} + std::string{expected}) !=
+          std::string::npos);
+  }
 }
 
 // A typed turn's request, which the goldens above do not carry.
@@ -166,6 +204,65 @@ TEST_CASE("request encoders offer a response tool last and require a tool call")
   CHECK(
       openai.find("tools")->at(2)->to_json().text ==
       R"({"function":{"description":"Give the \"final\" answer","name":"respond","parameters":{"type":"object"}},"type":"function"})");
+}
+
+TEST_CASE("request encoders emit tool_choice none only when tools are offered on an "
+          "untyped turn") {
+  SECTION("untyped request with tools disables further calls while keeping tools") {
+    auto request = tool_history_request();
+    request.disable_tools = true;
+
+    const auto anthropic = json_view(encoded_body(anthropic_config(), request));
+    REQUIRE(anthropic.find("tool_choice"));
+    CHECK(anthropic.find("tool_choice")->to_json().text == R"({"type":"none"})");
+    REQUIRE(anthropic.find("tools"));
+    CHECK(anthropic.find("tools")->size() == 2);
+
+    const auto openai = json_view(encoded_body(openai_config(), request));
+    REQUIRE(openai.find("tool_choice"));
+    CHECK(openai.find("tool_choice")->to_json().text == R"("none")");
+    REQUIRE(openai.find("tools"));
+    CHECK(openai.find("tools")->size() == 2);
+  }
+
+  SECTION("request without tools omits tool_choice even when disabled") {
+    for (const auto& empty_schema :
+         {SchemaSnapshot{}, std::make_shared<const std::vector<ToolDefinition>>()}) {
+      const ModelRequest request{
+          .messages = {Message{.role = Role::user,
+                               .content = {TextBlock{.text = "hello"}}}},
+          .tools = empty_schema,
+          .disable_tools = true,
+          .sampling = SamplingConfig{.max_tokens = 16},
+      };
+
+      const auto anthropic = json_view(encoded_body(anthropic_config(), request));
+      CHECK_FALSE(anthropic.find("tools"));
+      CHECK_FALSE(anthropic.find("tool_choice"));
+
+      const auto openai = json_view(encoded_body(openai_config(), request));
+      CHECK_FALSE(openai.find("tools"));
+      CHECK_FALSE(openai.find("tool_choice"));
+    }
+  }
+
+  SECTION("typed request keeps required tool choice even when disable_tools is set") {
+    auto request = tool_history_request();
+    request.disable_tools = true;
+    request.response_tool = std::make_shared<const ToolDefinition>(ToolDefinition{
+        .name = "respond",
+        .description = "Give the answer",
+        .input_schema = scrydantic::Json{.text = R"({"type":"object"})"},
+    });
+
+    const auto anthropic = json_view(encoded_body(anthropic_config(), request));
+    REQUIRE(anthropic.find("tool_choice"));
+    CHECK(anthropic.find("tool_choice")->to_json().text == R"({"type":"any"})");
+
+    const auto openai = json_view(encoded_body(openai_config(), request));
+    REQUIRE(openai.find("tool_choice"));
+    CHECK(openai.find("tool_choice")->to_json().text == R"("required")");
+  }
 }
 
 namespace {

@@ -121,7 +121,9 @@ template <typename Accept>
   auto status = (*context.body_sink)(chunk);
   if (!status) {
     auto error = std::move(status.error());
-    error.message = "response consumer rejected response data";
+    if (error.message.empty()) {
+      error.message = "response consumer rejected response data";
+    }
     error.provider_detail =
         transport_policy::sanitize_provider_detail(error.provider_detail);
     return std::unexpected(std::move(error));

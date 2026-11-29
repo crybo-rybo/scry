@@ -355,10 +355,10 @@ TEST_CASE("an oversized streamed delta terminates with a queue-limit error") {
       fixture.harness.send_and_wait(fixture.conversation, "oversized delta");
 
   // The queue rejects the delta inside the transport's response sink, and the
-  // transport reports a sink failure with a fixed message of its own.
+  // transport preserves the inner queue-limit diagnostic.
   REQUIRE_FALSE(completion);
   CHECK(completion.error().category == scry::ErrorCategory::resource_limit);
-  CHECK(completion.error().message == "response consumer rejected response data");
+  CHECK(completion.error().message == "turn events exceed the configured queue limit");
   CHECK(fixture.conversation.empty());
 }
 

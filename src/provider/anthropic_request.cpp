@@ -49,8 +49,9 @@ struct AnthropicTool {
   const scrydantic::Json& input_schema;
 };
 
-// `{"type":"any"}` requires the model to call one of the offered tools; a typed
-// turn sends it so the model answers through its response tool.
+// `{"type":"any"}` requires the model to call one of the offered tools on a
+// typed turn; `{"type":"none"}` disables further calls once an untyped turn
+// spends its call budget.
 struct AnthropicToolChoice {
   std::string_view type;
 };
@@ -62,7 +63,7 @@ struct[[= scrydantic::skip_null]] AnthropicBody {
   std::vector<AnthropicMessage> messages;
   std::optional<std::vector<AnthropicTool>> tools;
   std::optional<AnthropicToolChoice> tool_choice;
-  scrydantic::Json temperature;
+  std::optional<scrydantic::Json> temperature;
   std::optional<scrydantic::Json> top_p;
   bool stream;
 };
@@ -169,6 +170,13 @@ encode_messages(const ModelRequest& request) {
     return std::unexpected(std::move(tools.error()));
   }
 
+  const auto has_tools = tools->has_value() && !(*tools)->empty();
+  const auto tool_choice =
+      request.response_tool
+          ? std::optional<AnthropicToolChoice>{{.type = "any"}}
+          : (has_tools && request.disable_tools
+                 ? std::optional<AnthropicToolChoice>{{.type = "none"}}
+                 : std::nullopt);
   // Validation rejects an unset max_tokens for this dialect, so the optional is
   // always engaged here; carrying it through keeps the encoder from reading an
   // empty one when a request is assembled by hand.
@@ -181,10 +189,8 @@ encode_messages(const ModelRequest& request) {
                     : std::optional<std::string_view>{request.system_prompt},
       .messages = std::move(*messages),
       .tools = std::move(*tools),
-      .tool_choice = request.response_tool
-                         ? std::optional<AnthropicToolChoice>{{.type = "any"}}
-                         : std::nullopt,
-      .temperature = canonical_json_number(sampling.temperature),
+      .tool_choice = tool_choice,
+      .temperature = sampling.temperature.transform(canonical_json_number),
       .top_p = sampling.top_p.transform(canonical_json_number),
       .stream = true,
   };

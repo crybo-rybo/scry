@@ -167,6 +167,7 @@ void WorkerActor::process_turn(SendTurnCommand&& command,
       config_.retry,
       ToolLoopPolicy{
           .max_rounds = config_.max_tool_rounds,
+          .max_tool_calls = config_.max_tool_calls_per_turn,
           .max_argument_bytes = config_.limits.max_tool_arguments_bytes,
           .max_exchange_bytes = command.max_exchange_bytes,
           .limit_policy = config_.tool_round_limit,

@@ -248,3 +248,88 @@ TEST_CASE("dropped calls must fit the remaining exchange budget") {
   CHECK(error.provider_request_id == "tool-request");
   CHECK(machine.phase() == MachinePhase::terminal);
 }
+
+TEST_CASE("untyped turns disable tools on follow-up requests once max_tool_calls is "
+          "reached") {
+  auto tools = tool_policy();
+  tools.max_tool_calls = 2;
+  auto machine = make_machine(retry_policy(), tools);
+
+  const auto initial = machine.apply(BeginTurn{.observed_at = at(0ms)});
+  const auto initial_snapshot = only_command<IssueModelRequest>(initial).request;
+  CHECK_FALSE(initial_snapshot->disable_tools);
+
+  // Round 1: one tool call (under budget of 2) keeps tools enabled.
+  only_command<PublishToolCall>(machine.apply(
+      ModelCompleted{.response = tool_response({tool_call("call-1", "lookup")})}));
+  const auto after_first = machine.apply(result("call-1", "{}", at(1ms)));
+  const auto first_followup = only_command<IssueModelRequest>(after_first).request;
+  CHECK_FALSE(first_followup->disable_tools);
+
+  // Round 2: second tool call reaches the budget, so the next request disables tools.
+  only_command<PublishToolCall>(machine.apply(
+      ModelCompleted{.response = tool_response({tool_call("call-2", "lookup")})}));
+  const auto after_second = machine.apply(result("call-2", "{}", at(2ms)));
+  const auto second_followup = only_command<IssueModelRequest>(after_second).request;
+  CHECK(second_followup->disable_tools);
+  // Prior snapshots are never mutated in place.
+  CHECK_FALSE(initial_snapshot->disable_tools);
+  CHECK_FALSE(first_followup->disable_tools);
+}
+
+TEST_CASE("untyped turns disable tools after a single round overshoots "
+          "max_tool_calls") {
+  auto tools = tool_policy();
+  tools.max_tool_calls = 2;
+  auto machine = make_machine(retry_policy(), tools);
+
+  const auto initial = machine.apply(BeginTurn{.observed_at = at(0ms)});
+  const auto initial_snapshot = only_command<IssueModelRequest>(initial).request;
+  CHECK_FALSE(initial_snapshot->disable_tools);
+
+  const auto dispatched = machine.apply(ModelCompleted{
+      .response = tool_response({
+          tool_call("call-1", "lookup"),
+          tool_call("call-2", "lookup"),
+          tool_call("call-3", "lookup"),
+      }),
+  });
+  REQUIRE(dispatched.commands.size() == 3);
+  CHECK(machine.apply(result("call-1", "{}", at(1ms))).commands.empty());
+  CHECK(machine.apply(result("call-2", "{}", at(2ms))).commands.empty());
+  const auto followup =
+      machine.apply(result("call-3", R"({"error":"limit"})", at(3ms)));
+  CHECK(only_command<IssueModelRequest>(followup).request->disable_tools);
+  CHECK_FALSE(initial_snapshot->disable_tools);
+}
+
+TEST_CASE("untyped turns without max_tool_calls keep tools enabled across rounds") {
+  auto machine = make_machine(retry_policy(), tool_policy());
+  begin(machine);
+
+  only_command<PublishToolCall>(
+      machine.apply(ModelCompleted{.response = tool_response()}));
+  const auto next = machine.apply(result("call-1", "{}", at(1ms)));
+  CHECK_FALSE(only_command<IssueModelRequest>(next).request->disable_tools);
+}
+
+TEST_CASE("typed turns do not disable tools when max_tool_calls is reached") {
+  auto tools = tool_policy();
+  tools.max_tool_calls = 1;
+  TurnMachine machine{turn_id, typed_request(), retry_policy(), tools};
+
+  const auto initial = machine.apply(BeginTurn{.observed_at = at(0ms)});
+  CHECK_FALSE(only_command<IssueModelRequest>(initial).request->disable_tools);
+
+  const auto dispatched = machine.apply(ModelCompleted{
+      .response = tool_response({
+          tool_call("call-1", "lookup"),
+          tool_call("call-2", "lookup"),
+      }),
+  });
+  REQUIRE(dispatched.commands.size() == 2);
+  CHECK(machine.apply(result("call-1", "{}", at(1ms))).commands.empty());
+  const auto followup =
+      machine.apply(result("call-2", R"({"error":"limit"})", at(2ms)));
+  CHECK_FALSE(only_command<IssueModelRequest>(followup).request->disable_tools);
+}

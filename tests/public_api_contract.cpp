@@ -206,6 +206,7 @@ int main() {
       config.max_tool_rounds == 8,
       config.tool_round_limit == scry::ToolRoundLimitPolicy::fail,
       !config.max_tool_calls_per_turn.has_value(),
+      !config.sampling.temperature.has_value(),
       config.sampling.max_tokens == 1024,
       !config.sampling.seed.has_value(),
       config.reasoning_mode == scry::ReasoningMode::provider_default,
