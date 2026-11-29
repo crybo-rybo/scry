@@ -136,7 +136,9 @@ struct Completion {
 template <typename Answer> struct Answered {
   /// The decoded answer.
   Answer value;
-  /// The turn's completion; `completion.structured` holds `value`'s canonical JSON.
+  /// The turn's completion; `completion.structured` holds the JSON `value` was
+  /// decoded from, as the model sent it. Under coercing scrydantic::DecodeOptions it
+  /// can hold a string where `value` holds a number, boolean, array, or object.
   Completion completion{};
 };
 
@@ -156,7 +158,7 @@ using AnswerValidator = UniqueFunction<Status(const scrydantic::Json&)>;
 /// input schema is `schema`, and requires the model to call a tool. The model
 /// answers by calling it, on its own, with the answer as the arguments.
 /// scry::response_format<Answer>() builds one from a reflected type,
-/// with a generated schema and a strict decoder as its validator.
+/// with a generated schema and a decoder, strict by default, as its validator.
 struct ResponseFormat {
   /// Name of the response tool the model calls with its answer. It must not be
   /// empty or name a registered tool.

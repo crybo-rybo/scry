@@ -557,6 +557,11 @@ TEST_CASE("ask<T> honors DecodeOptions without changing the response schema") {
     CHECK(answered.value.sources == std::vector<std::string>{"almanac"});
     CHECK(answered.completion.answer_attempt_count == 1);
     CHECK(reason_checks == 1);
+    // structured holds the answer as the model sent it, not a re-encoding of value.
+    REQUIRE(answered.completion.structured);
+    CHECK(
+        answered.completion.structured->text ==
+        R"({"confidence":"4","reason":"It is rock.","sources":"[\"almanac\"]","supported":"false"})");
     const auto requests = server.requests();
     REQUIRE(requests.size() == 1);
     CHECK(contains(requests[0].body, scrydantic::input_schema_v<CoercedVerdict>));
@@ -618,7 +623,15 @@ TEST_CASE("send<T> honors DecodeOptions for coerced answers") {
 
     REQUIRE(finished);
     REQUIRE(*finished);
+    CHECK_FALSE((*finished)->value.supported);
+    CHECK((*finished)->value.reason == "It is rock.");
+    CHECK((*finished)->value.confidence == 4);
+    CHECK((*finished)->value.sources == std::vector<std::string>{"almanac"});
     CHECK((*finished)->completion.answer_attempt_count == 2);
+    const auto requests = server.requests();
+    REQUIRE(requests.size() == 2);
+    CHECK(contains(requests[1].body, "$.supported"));
+    CHECK(contains(requests[1].body, "$.confidence"));
   }
 
   SECTION("coerce_scalars accepts stringified scalars and keeps structures strict") {
@@ -648,7 +661,8 @@ TEST_CASE("send<T> honors DecodeOptions for coerced answers") {
     CHECK((*finished)->value.confidence == 4);
     CHECK((*finished)->value.sources == std::vector<std::string>{"almanac"});
     CHECK((*finished)->completion.answer_attempt_count == 2);
-    // First attempt failed on $.sources (before/independently), second succeeded.
+    // Decode collects every issue, so the reason check runs on both attempts; the
+    // first attempt fails on $.sources only.
     CHECK(reason_checks == 2);
     CHECK(contains(server.requests()[1].body, "$.sources"));
   }

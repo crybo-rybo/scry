@@ -57,7 +57,8 @@ struct ToolCallContext {
 /// handler owns that check, and returning scry::tool_error() tells the model what was
 /// wrong so it can correct the call. A successful return must contain valid JSON.
 /// Reflected tools, registered through ToolRegistry::add(), instead get a generated
-/// decoder that enforces the schema it generates.
+/// decoder that enforces the schema it generates, unless a scrydantic::DecodeOptions
+/// given at registration lets it accept more than the schema states.
 using ToolHandler = UniqueFunction<Result<scrydantic::Json>(scrydantic::Json)>;
 
 /// Move-only type-erased dynamic tool handler that also receives its call identity.

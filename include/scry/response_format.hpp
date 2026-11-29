@@ -40,7 +40,9 @@ namespace detail {
 /// tool-argument failure does, so the model can correct itself. Its `issues` list
 /// the same problems as data. Harness::send<Answer>() and Harness::ask<Answer>() use
 /// this; call it directly to rename the response tool or reword its description before
-/// passing it to Harness::send_structured().
+/// passing it to Harness::send_structured(). Completion::structured is the answer as
+/// the model sent it, so a host that decodes it itself under coercing options must
+/// decode with the same options.
 ///
 /// The template is unconstrained so that a rejected type fails with a diagnostic
 /// naming the offending member and the reason; scrydantic::ToolArguments is the
