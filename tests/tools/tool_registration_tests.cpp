@@ -3,6 +3,7 @@
 #include <catch2/catch_test_macros.hpp>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <scry/tool_registry.hpp>
 #include <string>
 #include <string_view>
@@ -191,6 +192,63 @@ struct Uncopyable {
 struct Unrelated {
   [[= scrydantic::tool{"Read"}]] std::int32_t read(this const Position& self) {
     return self.x;
+  }
+};
+
+[[nodiscard]] inline scrydantic::Status check_even(const std::int32_t& value) {
+  if (value % 2 == 0) {
+    return {};
+  }
+  return std::unexpected(scrydantic::rejection("must be even"));
+}
+
+struct CoercedArguments {
+  [[ = scrydantic::range{.min = 1, .max = 10},
+     = scrydantic::check<&check_even> ]] std::int32_t count{};
+  bool enabled{};
+  std::vector<std::int32_t> values{};
+  Position target{};
+};
+
+struct CoercedSummary {
+  std::int32_t total{};
+  bool enabled{};
+};
+
+[[nodiscard]] inline CoercedSummary summarize(const CoercedArguments& arguments) {
+  std::int32_t sum = arguments.count + arguments.target.x + arguments.target.y;
+  for (const std::int32_t value : arguments.values) {
+    sum += value;
+  }
+  return {.total = sum, .enabled = arguments.enabled};
+}
+
+namespace coerced_tools {
+
+[[= scrydantic::tool{"Summarize coerced parameters"}]] inline CoercedSummary
+    summarize_params([[
+                       = scrydantic::range{.min = 1, .max = 10},
+                       = scrydantic::check<&check_even>
+                     ]] std::int32_t count,
+                     bool enabled, std::vector<std::int32_t> values, Position target) {
+  return summarize({
+      .count = count,
+      .enabled = enabled,
+      .values = std::move(values),
+      .target = target,
+  });
+}
+
+} // namespace coerced_tools
+
+struct CoercedToolbox {
+  std::int32_t bias{};
+
+  [[= scrydantic::tool{"Summarize with toolbox bias"}]] CoercedSummary
+      summarize_member(CoercedArguments arguments) const {
+    auto result = summarize(arguments);
+    result.total += bias;
+    return result;
   }
 };
 
@@ -428,4 +486,143 @@ TEST_CASE("explicit object parameters bind the toolbox, not an argument") {
   result = call(registry, "read", "{}");
   REQUIRE(result);
   CHECK(result->text == "11");
+}
+
+TEST_CASE("reflected ToolRegistry::add overloads honor DecodeOptions without changing "
+          "schemas") {
+  constexpr std::string_view strict_json =
+      R"({"count":4,"enabled":true,"values":[1,2],"target":{"x":3,"y":5}})";
+  constexpr std::string_view stringified_scalars_json =
+      R"({"count":"4","enabled":"true","values":[1,2],"target":{"x":3,"y":5}})";
+  constexpr std::string_view stringified_structures_json =
+      R"({"count":4,"enabled":true,"values":"[1,2]","target":"{\"x\":3,\"y\":5}"})";
+  constexpr std::string_view stringified_both_json =
+      R"({"count":"4","enabled":"true","values":"[1,2]","target":"{\"x\":3,\"y\":5}"})";
+  constexpr std::string_view out_of_range_scalar_json =
+      R"({"count":"12","enabled":"true","values":[1,2],"target":{"x":3,"y":5}})";
+  constexpr std::string_view failed_check_scalar_json =
+      R"({"count":"3","enabled":"true","values":[1,2],"target":{"x":3,"y":5}})";
+
+  const auto verify_overload = [&](const std::string_view tool_name,
+                                   const std::string_view expected_output,
+                                   auto&& register_with) {
+    scry::ToolRegistry strict_registry;
+    REQUIRE(register_with(strict_registry, std::optional<scrydantic::DecodeOptions>{}));
+    const std::string strict_schema = schema_of(strict_registry, tool_name);
+
+    // Default options stay strict.
+    const auto strict_ok = call(strict_registry, tool_name, std::string{strict_json});
+    REQUIRE(strict_ok);
+    CHECK(strict_ok->text == expected_output);
+    const auto strict_scalar_err =
+        call(strict_registry, tool_name, std::string{stringified_scalars_json});
+    REQUIRE_FALSE(strict_scalar_err);
+    CHECK(strict_scalar_err.error().category == scry::ErrorCategory::tool);
+    const auto strict_struct_err =
+        call(strict_registry, tool_name, std::string{stringified_structures_json});
+    REQUIRE_FALSE(strict_struct_err);
+    CHECK(strict_struct_err.error().category == scry::ErrorCategory::tool);
+
+    // coerce_scalars accepts stringified scalars, keeps structures strict, and
+    // still runs constraints and validators on coerced values.
+    scry::ToolRegistry scalar_registry;
+    REQUIRE(register_with(scalar_registry,
+                          scrydantic::DecodeOptions{.coerce_scalars = true}));
+    CHECK(schema_of(scalar_registry, tool_name) == strict_schema);
+    const auto scalar_ok =
+        call(scalar_registry, tool_name, std::string{stringified_scalars_json});
+    REQUIRE(scalar_ok);
+    CHECK(scalar_ok->text == expected_output);
+    const auto scalar_rejects_struct =
+        call(scalar_registry, tool_name, std::string{stringified_structures_json});
+    REQUIRE_FALSE(scalar_rejects_struct);
+    CHECK(scalar_rejects_struct.error().category == scry::ErrorCategory::tool);
+
+    const auto range_err =
+        call(scalar_registry, tool_name, std::string{out_of_range_scalar_json});
+    REQUIRE_FALSE(range_err);
+    CHECK(range_err.error().category == scry::ErrorCategory::tool);
+    CHECK(range_err.error().model_message == "$.count must be at most 10");
+
+    const auto check_err =
+        call(scalar_registry, tool_name, std::string{failed_check_scalar_json});
+    REQUIRE_FALSE(check_err);
+    CHECK(check_err.error().category == scry::ErrorCategory::tool);
+    CHECK(check_err.error().model_message == "$.count must be even");
+
+    // coerce_structures accepts stringified arrays/objects and keeps scalars strict.
+    scry::ToolRegistry structure_registry;
+    REQUIRE(register_with(structure_registry,
+                          scrydantic::DecodeOptions{.coerce_structures = true}));
+    CHECK(schema_of(structure_registry, tool_name) == strict_schema);
+    const auto struct_ok =
+        call(structure_registry, tool_name, std::string{stringified_structures_json});
+    REQUIRE(struct_ok);
+    CHECK(struct_ok->text == expected_output);
+    const auto struct_rejects_scalar =
+        call(structure_registry, tool_name, std::string{stringified_scalars_json});
+    REQUIRE_FALSE(struct_rejects_scalar);
+    CHECK(struct_rejects_scalar.error().category == scry::ErrorCategory::tool);
+
+    // Both enabled accepts stringified scalars and structures together.
+    scry::ToolRegistry both_registry;
+    REQUIRE(register_with(
+        both_registry,
+        scrydantic::DecodeOptions{.coerce_scalars = true, .coerce_structures = true}));
+    CHECK(schema_of(both_registry, tool_name) == strict_schema);
+    const auto both_ok =
+        call(both_registry, tool_name, std::string{stringified_both_json});
+    REQUIRE(both_ok);
+    CHECK(both_ok->text == expected_output);
+  };
+
+  SECTION("add<Args>(metadata, handler, options)") {
+    verify_overload("summarize_handler", R"({"enabled":true,"total":15})",
+                    [](scry::ToolRegistry& registry,
+                       const std::optional<scrydantic::DecodeOptions> options) {
+                      scry::ToolMetadata metadata{
+                          .name = "summarize_handler",
+                          .description = "Summarize coerced arguments",
+                      };
+                      auto handler = [](registration::CoercedArguments arguments) {
+                        return registration::summarize(arguments);
+                      };
+                      return options ? registry.add<registration::CoercedArguments>(
+                                           std::move(metadata), std::move(handler),
+                                           *options)
+                                     : registry.add<registration::CoercedArguments>(
+                                           std::move(metadata), std::move(handler));
+                    });
+  }
+
+  SECTION("add<^^Entity>(options)") {
+    verify_overload("summarize_params", R"({"enabled":true,"total":15})",
+                    [](scry::ToolRegistry& registry,
+                       const std::optional<scrydantic::DecodeOptions> options) {
+                      return options
+                                 ? registry.add<^^registration::coerced_tools>(*options)
+                                 : registry.add<^^registration::coerced_tools>();
+                    });
+  }
+
+  SECTION("add(std::shared_ptr<Toolbox>, options)") {
+    verify_overload("summarize_member", R"({"enabled":true,"total":25})",
+                    [](scry::ToolRegistry& registry,
+                       const std::optional<scrydantic::DecodeOptions> options) {
+                      auto toolbox = std::make_shared<registration::CoercedToolbox>(
+                          registration::CoercedToolbox{.bias = 10});
+                      return options ? registry.add(std::move(toolbox), *options)
+                                     : registry.add(std::move(toolbox));
+                    });
+  }
+
+  SECTION("add(Toolbox&&, options)") {
+    verify_overload("summarize_member", R"({"enabled":true,"total":35})",
+                    [](scry::ToolRegistry& registry,
+                       const std::optional<scrydantic::DecodeOptions> options) {
+                      registration::CoercedToolbox toolbox{.bias = 20};
+                      return options ? registry.add(std::move(toolbox), *options)
+                                     : registry.add(std::move(toolbox));
+                    });
+  }
 }
