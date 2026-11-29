@@ -6,7 +6,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
-#include <optional>
 #include <scry/error.hpp>
 #include <scry/message.hpp>
 #include <scrydantic/annotations.hpp>
@@ -53,7 +52,7 @@ struct[[= scrydantic::ignore_unknown]] ConversationDocumentHeader {
       detail::describe_codec_failure("Conversation document", error));
 }
 
-// ---- Completeness ------------------------------------------------------------
+// ---- Completeness and canonical payloads ------------------------------------
 
 // The codec reads a member that has an initializer as optional, and every member
 // of the public message model has one, so it accepts a message or block that
@@ -73,20 +72,59 @@ template <typename Type>
   return {};
 }
 
-[[nodiscard]] Status require_complete_message(const scrydantic::JsonView& value,
-                                              const Message& message,
-                                              const std::string& path) {
+// The messages were decoded from the same view, so every value the walk below
+// looks up is there; one that is not is reported rather than assumed.
+[[nodiscard]] Error mismatched_document(const std::string& path) {
+  return invalid_document("Conversation document at $" + path +
+                          " does not match its decoded value");
+}
+
+// Scrydantic decodes Json members verbatim from their source slice, while the
+// committed message model guarantees canonical JSON for tool arguments and
+// results, so those are rewritten from the already-parsed view without
+// re-parsing.
+[[nodiscard]] Status canonicalize_member(const scrydantic::JsonView& block,
+                                         const std::string_view key,
+                                         const std::string& path,
+                                         scrydantic::Json& payload) {
+  const auto value = block.find(key);
+  if (!value) {
+    return std::unexpected(mismatched_document(path + "." + std::string{key}));
+  }
+  payload = value->to_json();
+  return {};
+}
+
+[[nodiscard]] Status complete_message(const scrydantic::JsonView& value,
+                                      Message& message, const std::string& path) {
   if (auto status = require_members<Message>(value, path); !status) {
     return status;
   }
-  const auto content = *value.find("content");
+  const auto content = value.find("content");
+  if (!content) {
+    return std::unexpected(mismatched_document(path + ".content"));
+  }
   for (std::size_t index = 0; index < message.content.size(); ++index) {
     const auto block_path = path + ".content[" + std::to_string(index) + "]";
+    const auto block_view = content->at(index);
+    if (!block_view) {
+      return std::unexpected(mismatched_document(block_path));
+    }
+    auto& block = message.content[index];
     auto status = std::visit(
         [&]<typename Block>(const Block&) {
-          return require_members<Block>(*content.at(index), block_path);
+          return require_members<Block>(*block_view, block_path);
         },
-        message.content[index]);
+        block);
+    if (!status) {
+      return status;
+    }
+    if (auto* call = std::get_if<ToolCallBlock>(&block)) {
+      status =
+          canonicalize_member(*block_view, "arguments", block_path, call->arguments);
+    } else if (auto* result = std::get_if<ToolResultBlock>(&block)) {
+      status = canonicalize_member(*block_view, "result", block_path, result->result);
+    }
     if (!status) {
       return status;
     }
@@ -94,14 +132,21 @@ template <typename Type>
   return {};
 }
 
-[[nodiscard]] Status require_complete(const scrydantic::JsonView& root,
-                                      const std::vector<Message>& messages) {
-  const auto values = *root.find("messages");
+// Requires every declared member and rewrites each JSON payload canonically, in
+// the one walk of the view beside the messages decoded from it.
+[[nodiscard]] Status complete_messages(const scrydantic::JsonView& root,
+                                       std::vector<Message>& messages) {
+  const auto values = root.find("messages");
+  if (!values) {
+    return std::unexpected(mismatched_document(".messages"));
+  }
   for (std::size_t index = 0; index < messages.size(); ++index) {
-    if (auto status =
-            require_complete_message(*values.at(index), messages[index],
-                                     ".messages[" + std::to_string(index) + "]");
-        !status) {
+    const auto path = ".messages[" + std::to_string(index) + "]";
+    const auto value = values->at(index);
+    if (!value) {
+      return std::unexpected(mismatched_document(path));
+    }
+    if (auto status = complete_message(*value, messages[index], path); !status) {
       return status;
     }
   }
@@ -136,9 +181,8 @@ template <typename Type>
     return std::unexpected(
         invalid_document("Tool-call block field 'name' must not be empty"));
   }
-  // Decoded arguments are valid JSON slices from the parsed document, and
-  // encoding validates the stored text as it splices it, so the first byte is
-  // all that is left to check.
+  // Decoded arguments are canonical text by now, and encoding validates the
+  // stored text as it splices it, so the first byte is all that is left to check.
   if (!detail::json_root_is_object(block.arguments.text)) {
     return std::unexpected(
         invalid_document("Tool-call block field 'arguments' must be an object"));
@@ -174,38 +218,6 @@ template <typename Type>
     }
   }
   return {};
-}
-
-// Scrydantic decodes Json members verbatim from their source slice, while the
-// committed message model guarantees canonical JSON for tool arguments and
-// results. Rewrite those fields from the already-parsed view without re-parsing,
-// touching the view only for messages and blocks that carry a JSON payload.
-void canonicalize_json_payloads(const scrydantic::JsonView& root,
-                                std::vector<Message>& messages) {
-  std::optional<scrydantic::JsonView> values{};
-  for (std::size_t message_index = 0; message_index < messages.size();
-       ++message_index) {
-    auto& blocks = messages[message_index].content;
-    std::optional<scrydantic::JsonView> content{};
-    for (std::size_t block_index = 0; block_index < blocks.size(); ++block_index) {
-      if (std::holds_alternative<TextBlock>(blocks[block_index])) {
-        continue;
-      }
-      if (!values) {
-        values = root.find("messages");
-      }
-      if (!content) {
-        content = values->at(message_index)->find("content");
-      }
-      const auto block_view = *content->at(block_index);
-      if (auto* call = std::get_if<ToolCallBlock>(&blocks[block_index])) {
-        call->arguments = block_view.find("arguments")->to_json();
-      } else {
-        std::get<ToolResultBlock>(blocks[block_index]).result =
-            block_view.find("result")->to_json();
-      }
-    }
-  }
 }
 
 } // namespace
@@ -246,13 +258,12 @@ Result<Conversation> Conversation::from_json(const scrydantic::Json& json) {
   if (!document) {
     return std::unexpected(invalid_document(document.error()));
   }
-  if (auto status = require_complete(*root, document->messages); !status) {
+  if (auto status = complete_messages(*root, document->messages); !status) {
     return std::unexpected(std::move(status.error()));
   }
   if (auto status = validate_messages(document->messages); !status) {
     return std::unexpected(std::move(status.error()));
   }
-  canonicalize_json_payloads(*root, document->messages);
 
   auto impl = std::make_shared<Impl>();
   impl->config.system_prompt = std::move(document->system_prompt);
