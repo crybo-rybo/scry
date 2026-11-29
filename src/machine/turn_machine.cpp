@@ -59,7 +59,12 @@ saturating_deadline(const MachineTimePoint started,
 }
 
 // Canonicalizes the call where the response holds it, so a round's arguments, up
-// to max_argument_bytes each, are never copied to be checked.
+// to max_argument_bytes each, are never copied to be checked. The limit applies
+// to the canonical text, which is what Scry stores and sends back: a provider's
+// raw text can be padded with whitespace or spell numbers more briefly, such as
+// `1e15` for `1000000000000000`. The raw text needs no bound of its own here:
+// the response, event, and streamed-argument byte limits already bound what is
+// parsed.
 [[nodiscard]] Status validate_call(ToolCallBlock& call,
                                    const std::vector<std::string>& response_ids,
                                    const std::vector<std::string>& dispatched_ids,
@@ -67,11 +72,6 @@ saturating_deadline(const MachineTimePoint started,
   if (call.id.empty() || call.name.empty()) {
     return std::unexpected(response_error(
         ErrorCategory::protocol, "tool calls require non-empty IDs and names"));
-  }
-  if (call.arguments.text.size() > max_argument_bytes) {
-    return std::unexpected(
-        response_error(ErrorCategory::resource_limit,
-                       "tool-call arguments exceed the configured byte limit"));
   }
   if (std::ranges::contains(response_ids, call.id) ||
       std::ranges::contains(dispatched_ids, call.id)) {
@@ -90,7 +90,13 @@ saturating_deadline(const MachineTimePoint started,
         ErrorCategory::protocol,
         "tool-call arguments nest arrays and objects too deeply to send back"));
   }
-  call.arguments = arguments->to_json();
+  auto canonical = arguments->to_json();
+  if (canonical.text.size() > max_argument_bytes) {
+    return std::unexpected(
+        response_error(ErrorCategory::resource_limit,
+                       "tool-call arguments exceed the configured byte limit"));
+  }
+  call.arguments = std::move(canonical);
   return {};
 }
 

@@ -101,9 +101,9 @@ TEST_CASE(
     "messages": [
       {"role":"user","content":[{"type":"text","text":"Question"}]},
       {"content":[{"name":"lookup","type":"tool_call",
-                   "arguments":{"z":2,"a":1},"id":"call-1"}],
+                   "arguments":{ "z": 2, "a": 0, "a": 1 },"id":"call-1"}],
        "role":"assistant"},
-      {"role":"user","content":[{"result":{"ok":true},
+      {"role":"user","content":[{"result":{"z": 2, "a": false, "a": true},
          "type":"tool_result","tool_call_id":"call-1","is_error":true}]},
       {"role":"assistant","content":[{"type":"text","text":"Answer"}]}
     ]
@@ -137,7 +137,7 @@ TEST_CASE(
   const auto* result = std::get_if<scry::ToolResultBlock>(&messages[2].content.front());
   REQUIRE(result != nullptr);
   CHECK(result->tool_call_id == "call-1");
-  CHECK(result->result.text == R"({"ok":true})");
+  CHECK(result->result.text == R"({"a":true,"z":2})");
   CHECK(result->is_error);
 
   REQUIRE(messages[3].content.size() == 1);

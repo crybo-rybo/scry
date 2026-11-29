@@ -3,7 +3,7 @@
 # To work on both libraries at once, set FETCHCONTENT_SOURCE_DIR_SCRYDANTIC to your
 # Scrydantic checkout. New codec, schema, or binding behavior belongs there, not
 # worked around here.
-set(SCRY_SCRYDANTIC_MIN_VERSION 0.5.0)
+set(SCRY_SCRYDANTIC_MIN_VERSION 0.6.0)
 option(SCRY_FETCH_SCRYDANTIC "Fetch Scrydantic when no package is available" ON)
 
 if(NOT TARGET scrydantic::scrydantic)
@@ -26,7 +26,7 @@ if(NOT TARGET scrydantic::scrydantic)
     FetchContent_Declare(
       scrydantic
       GIT_REPOSITORY https://github.com/crybo-rybo/scrydantic.git
-      GIT_TAG ff8ea72443d47d7cb7dcf3884f72a317237df0d2 # v0.5.0
+      GIT_TAG 47088b4b4011e128bd007d48288a7571299abac2 # v0.6.0
       SYSTEM
     )
     FetchContent_MakeAvailable(scrydantic)

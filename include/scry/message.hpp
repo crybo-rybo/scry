@@ -63,8 +63,9 @@ using ContentBlock = std::variant<TextBlock, ToolCallBlock, ToolResultBlock>;
 /// encoding is the per-message shape of the Conversation::to_json() document, with
 /// `arguments` and `result` spliced as JSON values rather than quoted. Every member
 /// has an initializer, so decode() reads an absent member as its initial value;
-/// Conversation::from_json() also requires every member and checks the role and
-/// block rules the codec does not express.
+/// Conversation::from_json() also requires every member, checks the role and
+/// block rules the codec does not express, and canonicalizes `arguments` and
+/// `result`.
 struct Message {
   /// Author of this message.
   Role role{Role::user};
