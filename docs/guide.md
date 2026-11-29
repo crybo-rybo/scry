@@ -138,8 +138,11 @@ auto turn = harness.send(conversation, text, {
 ```
 
 `Config::max_tool_calls_per_turn` limits the calls in one turn, and
-`Config::max_tool_rounds` (8 by default) limits the round trips. Scry cannot undo
-what a tool already did when a turn fails or is cancelled.
+`Config::max_tool_rounds` (8 by default) limits the round trips. Once an untyped
+turn spends its call limit, follow-up requests disable further tool calls on the
+wire (`tool_choice: "none"` / `{"type": "none"}`); typed turns keep the response
+tool callable. Scry cannot undo what a tool already did when a turn fails or is
+cancelled.
 
 ## Get a typed answer
 
