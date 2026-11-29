@@ -4,6 +4,7 @@
 #error "Scry requires a compiler implementing P2996 (GCC 16.2 or newer)"
 #endif
 
+#include <concepts>
 #include <cstddef>
 #include <memory>
 #include <meta>
@@ -38,14 +39,33 @@ template <typename Context>
 inline constexpr bool
     is_bound_tool_vector_v<std::vector<scrydantic::BoundTool<Context>>> = true;
 
-// add(Toolbox&&) takes any class object other than a shared_ptr or a pre-bound
-// Scrydantic tool (or batch of them), each of which has its own overload;
-// whether it is a valid toolbox is reported by a diagnostic.
+template <typename Type> inline constexpr bool is_tool_set_v = false;
+template <typename Context>
+inline constexpr bool is_tool_set_v<scrydantic::ToolSet<Context>> = true;
+
+// A pre-bound Scrydantic tool, a batch of them, or a ToolSet, for any context.
+template <typename Type>
+concept pre_bound_tools =
+    is_bound_tool_v<Type> || is_bound_tool_vector_v<Type> || is_tool_set_v<Type>;
+
+// The pre-bound forms add() adopts: those whose context is none or
+// ToolCallContext.
+template <typename Type>
+concept adoptable_pre_bound_tools =
+    std::same_as<Type, scrydantic::BoundTool<>> ||
+    std::same_as<Type, std::vector<scrydantic::BoundTool<>>> ||
+    std::same_as<Type, scrydantic::ToolSet<>> ||
+    std::same_as<Type, scrydantic::BoundTool<ToolCallContext>> ||
+    std::same_as<Type, std::vector<scrydantic::BoundTool<ToolCallContext>>> ||
+    std::same_as<Type, scrydantic::ToolSet<ToolCallContext>>;
+
+// add(Toolbox&&) takes any class object other than a shared_ptr or pre-bound
+// Scrydantic tools, which have overloads of their own; whether it is a valid
+// toolbox is reported by a diagnostic.
 template <typename Type>
 concept owned_toolbox_candidate = std::is_class_v<std::remove_cvref_t<Type>> &&
                                   !is_shared_ptr_v<std::remove_cvref_t<Type>> &&
-                                  !is_bound_tool_v<std::remove_cvref_t<Type>> &&
-                                  !is_bound_tool_vector_v<std::remove_cvref_t<Type>>;
+                                  !pre_bound_tools<std::remove_cvref_t<Type>>;
 
 // `text` after the name of `Type`, as a string that outlives constant evaluation.
 template <typename Type>
@@ -79,7 +99,8 @@ template <typename Passed> consteval std::string_view owned_toolbox_diagnostic()
 /// encoder from the declaration, and the registry holds the result. add() takes a typed
 /// argument aggregate and a callable, a function annotated with scrydantic::tool, every
 /// such function of a namespace, a toolbox object whose annotated member functions
-/// become tools bound to it, or pre-bound scrydantic::BoundTool values and batches.
+/// become tools bound to it, or pre-bound scrydantic::BoundTool values, batches, and
+/// scrydantic::ToolSet objects.
 /// add_dynamic() is the escape hatch for tools known only at
 /// runtime, such as bridged or scripted ones: a hand-written JSON schema and a handler
 /// that takes and returns JSON.
@@ -255,41 +276,79 @@ public:
   /// (including one that takes const scrydantic::JsonView&). Its input_schema
   /// must be a valid JSON object and its handler must be non-empty; any
   /// BoundTool::output_schema is ignored, and any scrydantic::Error the handler
-  /// returns reaches dispatch as ErrorCategory::tool.
-  /// @param tool Bound tool to adopt.
+  /// returns reaches dispatch as ErrorCategory::tool. The tool is consumed
+  /// whether or not registration succeeds.
+  /// @param tool Bound tool to adopt, passed as an rvalue.
   /// @return Success, an immediate validation/duplicate-name error, or
   /// ErrorCategory::invalid_state for an inactive registry.
-  [[nodiscard]] Status add(scrydantic::BoundTool<> tool);
+  [[nodiscard]] Status add(scrydantic::BoundTool<>&& tool);
 
   /// Registers a batch of pre-bound Scrydantic tools that take no call context.
   ///
   /// Accepts the output of scrydantic::bind<Entity>(),
   /// scrydantic::bind(shared_ptr), or scrydantic::ToolSet<>::release() directly,
   /// so modules that bind tools against Scrydantic alone can register them here
-  /// atomically. Any BoundTool::output_schema is ignored.
-  /// @param tools Bound tools to adopt, in registration order.
+  /// atomically. Any BoundTool::output_schema is ignored. An empty batch
+  /// registers nothing and succeeds; since scrydantic::bind() binds no tools
+  /// for a null std::shared_ptr, registering its output does not reject a null
+  /// toolbox the way add(std::shared_ptr<Toolbox>) does, so pass the pointer to
+  /// that overload instead when a null toolbox should be an error.
+  /// @param tools Bound tools to adopt, in registration order, passed as an
+  /// rvalue. They are consumed whether or not registration succeeds.
   /// @return Success, an immediate validation/duplicate-name error, or
   /// ErrorCategory::invalid_state for an inactive registry. Registered all or nothing.
-  [[nodiscard]] Status add(std::vector<scrydantic::BoundTool<>> tools);
+  [[nodiscard]] Status add(std::vector<scrydantic::BoundTool<>>&& tools);
+
+  /// Registers every tool of a scrydantic::ToolSet that takes no call context.
+  ///
+  /// This is add(set.release()): the tools are registered in the order the set
+  /// lists them, all or nothing, and the set is left empty whether or not
+  /// registration succeeds.
+  /// @param set Tool set to empty into the registry, passed as an rvalue, such
+  /// as `std::move(*made)` for the Result that scrydantic::ToolSet<>::make()
+  /// returns.
+  /// @return As add(std::vector<scrydantic::BoundTool<>>&&).
+  [[nodiscard]] Status add(scrydantic::ToolSet<>&& set);
 
   /// Registers one pre-bound Scrydantic tool that receives ToolCallContext.
   ///
-  /// Identical to add(scrydantic::BoundTool<>), forwarding each call's
+  /// Identical to add(scrydantic::BoundTool<>&&), forwarding each call's
   /// ToolCallContext to tool.invoke.
-  /// @param tool Bound tool to adopt.
+  /// @param tool Bound tool to adopt, passed as an rvalue.
   /// @return Success, an immediate validation/duplicate-name error, or
   /// ErrorCategory::invalid_state for an inactive registry.
-  [[nodiscard]] Status add(scrydantic::BoundTool<ToolCallContext> tool);
+  [[nodiscard]] Status add(scrydantic::BoundTool<ToolCallContext>&& tool);
 
   /// Registers a batch of pre-bound Scrydantic tools that receive ToolCallContext.
   ///
   /// Accepts the output of scrydantic::bind<Entity, ToolCallContext>(),
   /// scrydantic::bind<ToolCallContext>(shared_ptr), or
-  /// scrydantic::ToolSet<ToolCallContext>::release() directly.
-  /// @param tools Bound tools to adopt, in registration order.
+  /// scrydantic::ToolSet<ToolCallContext>::release() directly. As for
+  /// add(std::vector<scrydantic::BoundTool<>>&&), an empty batch, which is what
+  /// scrydantic::bind() returns for a null std::shared_ptr, registers nothing
+  /// and succeeds.
+  /// @param tools Bound tools to adopt, in registration order, passed as an
+  /// rvalue. They are consumed whether or not registration succeeds.
   /// @return Success, an immediate validation/duplicate-name error, or
   /// ErrorCategory::invalid_state for an inactive registry. Registered all or nothing.
-  [[nodiscard]] Status add(std::vector<scrydantic::BoundTool<ToolCallContext>> tools);
+  [[nodiscard]] Status add(std::vector<scrydantic::BoundTool<ToolCallContext>>&& tools);
+
+  /// Registers every tool of a scrydantic::ToolSet that receives ToolCallContext.
+  ///
+  /// Identical to add(scrydantic::ToolSet<>&&).
+  /// @param set Tool set to empty into the registry, passed as an rvalue.
+  /// @return As add(std::vector<scrydantic::BoundTool<ToolCallContext>>&&).
+  [[nodiscard]] Status add(scrydantic::ToolSet<ToolCallContext>&& set);
+
+  /// Deleted: pre-bound tools hold move-only handlers and add() takes ownership
+  /// of them, so a BoundTool, a batch, or a ToolSet passed as an lvalue (or a
+  /// const rvalue) must be std::move'd in.
+  template <typename Bound>
+    requires detail::adoptable_pre_bound_tools<std::remove_const_t<Bound>>
+  Status add(Bound& tools) =
+      delete ("ToolRegistry::add takes ownership of pre-bound Scrydantic tools (a "
+              "BoundTool, a std::vector of them, or a ToolSet), whose handlers are "
+              "move-only, so std::move them in");
 
   /// Registers a dynamic tool: a hand-written schema and a JSON handler.
   ///

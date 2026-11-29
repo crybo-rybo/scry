@@ -236,20 +236,26 @@ Status ToolRegistry::add_dynamic(ToolDefinition definition,
                               detail::to_dispatched_handler(std::move(handler))));
 }
 
-Status ToolRegistry::add(scrydantic::BoundTool<> tool) {
+Status ToolRegistry::add(scrydantic::BoundTool<>&& tool) {
   return add_all(single_entry(to_tool_entry(std::move(tool))));
 }
 
-Status ToolRegistry::add(std::vector<scrydantic::BoundTool<>> tools) {
+Status ToolRegistry::add(std::vector<scrydantic::BoundTool<>>&& tools) {
   return add_all(to_tool_entries(std::move(tools)));
 }
 
-Status ToolRegistry::add(scrydantic::BoundTool<ToolCallContext> tool) {
+Status ToolRegistry::add(scrydantic::ToolSet<>&& set) { return add(set.release()); }
+
+Status ToolRegistry::add(scrydantic::BoundTool<ToolCallContext>&& tool) {
   return add_all(single_entry(to_tool_entry(std::move(tool))));
 }
 
-Status ToolRegistry::add(std::vector<scrydantic::BoundTool<ToolCallContext>> tools) {
+Status ToolRegistry::add(std::vector<scrydantic::BoundTool<ToolCallContext>>&& tools) {
   return add_all(to_tool_entries(std::move(tools)));
+}
+
+Status ToolRegistry::add(scrydantic::ToolSet<ToolCallContext>&& set) {
+  return add(set.release());
 }
 
 Status ToolRegistry::add_all(std::vector<detail::ToolEntry> entries) {

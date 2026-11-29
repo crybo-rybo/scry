@@ -1015,3 +1015,54 @@ TEST_CASE("ToolRegistry::add accepts pre-bound Scrydantic tools and batches") {
   CHECK(inactive.error().category == scry::ErrorCategory::invalid_state);
   CHECK(moved_into.size() == before);
 }
+
+TEST_CASE("ToolRegistry::add empties a scrydantic::ToolSet into the registry") {
+  scry::ToolRegistry registry;
+
+  auto plain = scrydantic::ToolSet<>::make(scrydantic::bind<^^registration::garden>());
+  REQUIRE(plain);
+  REQUIRE(registry.add(std::move(*plain)));
+  CHECK(plain->tools().empty());
+  CHECK(registry.names() == std::vector<std::string>{"water"});
+  const auto watered = call(registry, "water", R"({"bed":1})");
+  REQUIRE(watered);
+  CHECK(watered->text == "11.5");
+
+  auto contextual = scrydantic::ToolSet<scry::ToolCallContext>::make(
+      scrydantic::bind<^^registration::supplied, scry::ToolCallContext>());
+  REQUIRE(contextual);
+  REQUIRE(registry.add(std::move(*contextual)));
+  CHECK(contextual->tools().empty());
+  const auto stamped = call(registry, "stamp", R"({"note":"set"})");
+  REQUIRE(stamped);
+  CHECK(stamped->text == R"("call-1:2:set")");
+
+  // A set whose tools collide with the registry's registers none of them, and
+  // is still left empty.
+  const auto before = registry.size();
+  auto colliding =
+      scrydantic::ToolSet<>::make(scrydantic::bind<^^registration::garden>());
+  REQUIRE(colliding);
+  const auto duplicate = registry.add(std::move(*colliding));
+  REQUIRE_FALSE(duplicate);
+  CHECK(duplicate.error().category == scry::ErrorCategory::invalid_argument);
+  CHECK(colliding->tools().empty());
+  CHECK(registry.size() == before);
+}
+
+TEST_CASE("ToolRegistry::add of scrydantic::bind() on a null toolbox is a no-op") {
+  scry::ToolRegistry registry;
+  const std::shared_ptr<registration::Reader> missing{};
+
+  // bind() binds no tools for a null pointer, so the batch is empty and its
+  // registration succeeds without registering anything.
+  REQUIRE(registry.add(scrydantic::bind(missing)));
+  REQUIRE(registry.add(scrydantic::bind<scry::ToolCallContext>(missing)));
+  CHECK(registry.empty());
+
+  // add(std::shared_ptr<Toolbox>) is the form that rejects a null toolbox.
+  const auto rejected = registry.add(missing);
+  REQUIRE_FALSE(rejected);
+  CHECK(rejected.error().category == scry::ErrorCategory::invalid_argument);
+  CHECK(registry.empty());
+}

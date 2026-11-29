@@ -276,6 +276,23 @@ scry_add_compile_fail_test(
   borrowed_toolbox.cpp
   "Lamp is passed as an lvalue: ToolRegistry::add(Toolbox&&) takes ownership of a toolbox"
 )
+# Pre-bound tools hold move-only handlers: an lvalue is refused by name, not by a
+# failed copy deep in the standard library.
+scry_add_compile_fail_test(
+  borrowed-bound-tools
+  borrowed_bound_tools.cpp
+  "ToolRegistry::add takes ownership of pre-bound Scrydantic tools (a BoundTool, a std::vector of them, or a ToolSet), whose handlers are move-only, so std::move them in"
+)
+scry_add_compile_fail_test(
+  borrowed-bound-tool
+  borrowed_bound_tool.cpp
+  "ToolRegistry::add takes ownership of pre-bound Scrydantic tools"
+)
+scry_add_compile_fail_test(
+  borrowed-tool-set
+  borrowed_tool_set.cpp
+  "ToolRegistry::add takes ownership of pre-bound Scrydantic tools"
+)
 # Typed answers are tool inputs, so an answer type is held to ToolArguments.
 scry_add_compile_fail_test(
   scalar-answer
