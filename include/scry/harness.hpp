@@ -138,9 +138,9 @@ public:
   /// is decoded on the host thread under `options` (strict by default; `options`
   /// never changes the generated schema). AnswerCallbacks::on_finished then
   /// receives the accepted value beside its Completion, so the host does not
-  /// decode Completion::structured, and the scrydantic::check validators of
-  /// `Answer` run once for each candidate and never again after the turn has
-  /// committed.
+  /// decode Completion::structured, and the validators of `Answer`
+  /// (scrydantic::check and scrydantic::validator) run once for each candidate and
+  /// never again after the turn has committed.
   ///
   /// `Answer` cannot be deduced, so a call without it is always the plain send().
   /// To receive the answer as JSON only, pass scry::response_format<Answer>(options)

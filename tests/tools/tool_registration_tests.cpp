@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <memory>
 #include <optional>
+#include <scry/response_format.hpp>
 #include <scry/tool_registry.hpp>
 #include <string>
 #include <string_view>
@@ -252,6 +253,78 @@ struct CoercedToolbox {
   }
 };
 
+struct Interval {
+  std::int32_t low{};
+  std::int32_t high{};
+
+  [[= scrydantic::validator]] scrydantic::Status ordered() const {
+    if (low <= high) {
+      return {};
+    }
+    return scrydantic::fail("must have low at most high", "inverted interval bounds");
+  }
+};
+
+namespace ranges {
+
+[[= scrydantic::tool{"Compute the span of an interval"}]] inline std::int32_t
+    span(Interval interval) {
+  return interval.high - interval.low;
+}
+
+} // namespace ranges
+
+struct[[= scrydantic::transparent]] Port {
+  [[= scrydantic::range{.min = 1, .max = 65535}]] std::uint16_t value{};
+};
+
+struct Endpoint {
+  std::string host;
+  Port port{.value = 8080};
+};
+
+namespace network {
+
+[[= scrydantic::tool{"Echo a port"}]] inline Port echo_port(Port port) { return port; }
+
+[[= scrydantic::tool{"Connect to an endpoint"}]] inline Port
+    connect(Endpoint endpoint) {
+  if (endpoint.host == "invalid-return") {
+    return Port{.value = 0};
+  }
+  return endpoint.port;
+}
+
+} // namespace network
+
+enum class[[
+  = scrydantic::description{"Severity level"}, = scrydantic::deprecated
+]] AlertLevel : std::uint8_t {
+  info,
+  warn,
+};
+
+struct[[
+  = scrydantic::transparent, = scrydantic::description{"RFC 3339 timestamp"},
+  = scrydantic::format{"date-time"}
+]] Timestamp {
+  std::string value;
+};
+
+struct[[
+  = scrydantic::description{"Timestamped alert payload"}, = scrydantic::deprecated
+]] AlertReport {
+  Timestamp recorded_at;
+  AlertLevel level{AlertLevel::info};
+};
+
+namespace alerts {
+
+[[= scrydantic::tool{"Record an alert"}]] inline void record_alert(AlertReport report) {
+  static_cast<void>(report);
+}
+
+} // namespace alerts
 } // namespace registration
 
 namespace {
@@ -625,4 +698,85 @@ TEST_CASE("reflected ToolRegistry::add overloads honor DecodeOptions without cha
                                      : registry.add(std::move(toolbox));
                     });
   }
+}
+
+TEST_CASE("member validators with fail report model, host, and issue diagnostics") {
+  scry::ToolRegistry registry;
+  REQUIRE(registry.add<^^registration::ranges>());
+
+  const auto accepted = call(registry, "span", R"({"low":2,"high":7})");
+  REQUIRE(accepted);
+  CHECK(accepted->text == "5");
+
+  const auto rejected = call(registry, "span", R"({"low":8,"high":3})");
+  REQUIRE_FALSE(rejected);
+  CHECK(rejected.error().category == scry::ErrorCategory::tool);
+  CHECK(rejected.error().model_message == "$ must have low at most high");
+  CHECK(rejected.error().message == "$ inverted interval bounds");
+  REQUIRE(rejected.error().issues.size() == 1);
+  CHECK(rejected.error().issues[0].kind == scrydantic::IssueKind::failed_check);
+  CHECK(scrydantic::json_path(rejected.error().issues[0].path) == "$");
+  CHECK(rejected.error().issues[0].reason == "must have low at most high");
+}
+
+TEST_CASE("transparent wrappers flow through schemas and enforce call and return "
+          "constraints") {
+  scry::ToolRegistry registry;
+  REQUIRE(registry.add<^^registration::network>());
+
+  const auto manifest = registry.to_json();
+  REQUIRE(manifest);
+  CHECK(
+      manifest->text ==
+      R"({"tools":[{"description":"Echo a port","input_schema":{"additionalProperties":false,"properties":{"port":{"maximum":65535,"minimum":1,"type":"integer"}},"required":["port"],"type":"object"},"name":"echo_port"},{"description":"Connect to an endpoint","input_schema":{"additionalProperties":false,"properties":{"host":{"type":"string"},"port":{"default":8080,"maximum":65535,"minimum":1,"type":"integer"}},"required":["host"],"type":"object"},"name":"connect"}],"version":1})");
+
+  // Lone transparent parameter and transparent return encode without a wrapper object.
+  const auto echoed = call(registry, "echo_port", R"({"port":443})");
+  REQUIRE(echoed);
+  CHECK(echoed->text == "443");
+
+  const auto invalid_lone = call(registry, "echo_port", R"({"port":0})");
+  REQUIRE_FALSE(invalid_lone);
+  CHECK(invalid_lone.error().category == scry::ErrorCategory::tool);
+  CHECK(invalid_lone.error().model_message == "$.port must be at least 1");
+  REQUIRE(invalid_lone.error().issues.size() == 1);
+  CHECK(invalid_lone.error().issues[0].kind ==
+        scrydantic::IssueKind::violated_constraint);
+
+  // Struct member keeps its default and enforces its wrapper's constraint.
+  const auto defaulted = call(registry, "connect", R"({"host":"localhost"})");
+  REQUIRE(defaulted);
+  CHECK(defaulted->text == "8080");
+
+  const auto invalid_member =
+      call(registry, "connect", R"({"host":"localhost","port":0})");
+  REQUIRE_FALSE(invalid_member);
+  CHECK(invalid_member.error().category == scry::ErrorCategory::tool);
+  CHECK(invalid_member.error().model_message == "$.port must be at least 1");
+
+  // Return-value constraint violation is a host-only tool error.
+  const auto invalid_return = call(registry, "connect", R"({"host":"invalid-return"})");
+  REQUIRE_FALSE(invalid_return);
+  CHECK(invalid_return.error().category == scry::ErrorCategory::tool);
+  CHECK(invalid_return.error().message == "result $ must be at least 1");
+  CHECK(invalid_return.error().model_message.empty());
+  CHECK(invalid_return.error().issues.empty());
+}
+
+TEST_CASE("class and enum description, format, and deprecated reach manifests and "
+          "response formats") {
+  constexpr std::string_view expected_schema =
+      R"({"additionalProperties":false,"deprecated":true,"description":"Timestamped alert payload","properties":{"level":{"default":"info","deprecated":true,"description":"Severity level","enum":["info","warn"],"type":"string"},"recorded_at":{"description":"RFC 3339 timestamp","format":"date-time","type":"string"}},"required":["recorded_at"],"type":"object"})";
+
+  scry::ToolRegistry registry;
+  REQUIRE(registry.add<^^registration::alerts>());
+
+  const auto manifest = registry.to_json();
+  REQUIRE(manifest);
+  CHECK(manifest->text ==
+        std::string{R"({"tools":[{"description":"Record an alert","input_schema":)"} +
+            std::string{expected_schema} + R"(,"name":"record_alert"}],"version":1})");
+
+  const auto format = scry::response_format<registration::AlertReport>();
+  CHECK(format.schema.text == expected_schema);
 }

@@ -127,7 +127,7 @@ A tool refuses a call by returning an error. The model reads the text, and the
 turn goes on:
 
 ```cpp
-return std::unexpected(scrydantic::tool_error("only 5 liters are left"));
+return scrydantic::fail("only 5 liters are left");
 ```
 
 To decide before a tool runs, use `on_tool_request`:

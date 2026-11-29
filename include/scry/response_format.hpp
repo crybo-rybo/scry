@@ -36,8 +36,9 @@ namespace detail {
 /// `options` (strict by default; `options` never changes the generated schema). A
 /// rejected answer is an ErrorCategory::invalid_argument error whose
 /// model_message names each JSON path at fault and what the schema, a constraint,
-/// or a scrydantic::check validator required there, exactly as a reflected
-/// tool-argument failure does, so the model can correct itself. Its `issues` list
+/// or a validator (scrydantic::check or scrydantic::validator) required there,
+/// exactly as a reflected tool-argument failure does, so the model can correct
+/// itself. Its `issues` list
 /// the same problems as data. Harness::send<Answer>() and Harness::ask<Answer>() use
 /// this; call it directly to rename the response tool or reword its description before
 /// passing it to Harness::send_structured(). Completion::structured is the answer as
@@ -61,8 +62,8 @@ namespace detail {
 /// The answer a typed turn's validator accepted, beside the JSON it was decoded
 /// from. Harness::ask<Answer>() and Harness::send<Answer>() report it rather than
 /// decoding the answer again: a second decode would run the Answer's
-/// scrydantic::check validators a second time, and one that reads host state
-/// could refuse an answer the turn has already committed.
+/// scrydantic::check and scrydantic::validator checks a second time, and one that
+/// reads host state could refuse an answer the turn has already committed.
 template <typename Answer> struct AcceptedAnswer {
   scrydantic::Json json;
   Answer value;

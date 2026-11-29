@@ -295,8 +295,9 @@ struct TurnCallbacks {
 /// These are TurnCallbacks with one difference: on_finished receives the decoded
 /// answer beside its Completion, as Harness::ask<Answer>() returns it. The value
 /// is the one the turn's validator accepted, so the host does not decode
-/// Completion::structured itself, and the scrydantic::check validators of
-/// `Answer` do not run a second time after the turn has committed.
+/// Completion::structured itself, and the validators of `Answer`
+/// (scrydantic::check and scrydantic::validator) do not run a second time after
+/// the turn has committed.
 ///
 /// @tparam Answer The reflected answer aggregate the turn was asked for.
 template <typename Answer> struct AnswerCallbacks {

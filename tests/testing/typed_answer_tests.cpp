@@ -59,6 +59,22 @@ struct CoercedVerdict {
   std::vector<std::string> sources{};
 };
 
+// How many times MemberCheckedVerdict::verify() has run.
+std::size_t member_verdict_checks = 0;
+
+struct MemberCheckedVerdict {
+  bool supported{};
+  std::string reason{};
+
+  [[= scrydantic::validator]] scrydantic::Status verify() const {
+    ++member_verdict_checks;
+    if (reason == "It is rock.") {
+      return {};
+    }
+    return scrydantic::fail("must cite the almanac", "no almanac entry matches");
+  }
+};
+
 constexpr std::string_view valid_answer =
     R"({"supported":false,"reason":"It is rock."})";
 constexpr std::string_view canonical_answer =
@@ -352,6 +368,34 @@ TEST_CASE("a typed answer's validator error lists its issues") {
         "$.reason must cite the almanac\n$.confidence must be at least 1");
   CHECK(rejected.error().message ==
         "$.reason no almanac entry matches\n$.confidence must be at least 1");
+}
+
+TEST_CASE("ask retries a member validator rejection and runs it once for the accepted "
+          "answer") {
+  auto server = unwrap(ScriptedServer::create());
+  server.enqueue(scripted(scry::testing::anthropic_tool_stream(
+      {respond("toolu_1", R"({"supported":false,"reason":"cheese"})")}, "msg_first")));
+  server.enqueue(scripted(scry::testing::anthropic_tool_stream(
+      {respond("toolu_2", valid_answer)}, "msg_second")));
+  auto harness = unwrap(scry::Harness::create(anthropic_config(server)));
+  auto conversation = unwrap(scry::Conversation::create());
+  member_verdict_checks = 0;
+
+  const auto answered = unwrap(
+      harness.ask<MemberCheckedVerdict>(conversation, "Is the moon made of cheese?"));
+
+  CHECK_FALSE(answered.value.supported);
+  CHECK(answered.value.reason == "It is rock.");
+  CHECK(answered.completion.answer_attempt_count == 2);
+  // One run for the rejected attempt and one for the accepted one: ask() returns
+  // the accepted answer without running the member validator again on commit.
+  CHECK(member_verdict_checks == 2);
+  const auto requests = server.requests();
+  REQUIRE(requests.size() == 2);
+  CHECK(contains(requests[1].body, "$ must cite the almanac"));
+  CHECK_FALSE(contains(requests[1].body, "almanac entry"));
+  REQUIRE(conversation.message_count() == 2);
+  require_answer_only_as_text(conversation);
 }
 
 // The prose beside a rejected answer stays in history as an assistant message of
