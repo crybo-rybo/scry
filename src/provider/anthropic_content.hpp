@@ -25,8 +25,9 @@ struct[[ = scrydantic::tag{"text"}, = scrydantic::ignore_unknown ]]
   std::string text;
 };
 
-// `input` captures the canonical text of whatever value arrived; that it is an
-// object is checked when the block is built.
+// `input` captures the value's source text without surrounding whitespace; that
+// it is an object is checked when the block is built, and TurnMachine owns the
+// single canonicalization pass.
 struct[[ = scrydantic::tag{"tool_use"}, = scrydantic::ignore_unknown ]]
     AnthropicToolUseContent {
   std::string id;

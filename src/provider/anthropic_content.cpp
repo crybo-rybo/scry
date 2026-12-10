@@ -17,7 +17,8 @@ using OptionalBlock = Result<std::optional<ContentBlock>>;
 
 [[nodiscard]] OptionalBlock content_block(AnthropicToolUseContent content,
                                           const bool streaming_start) {
-  // The captured input is canonical text, so an object starts with its brace.
+  // The captured input is the value's source slice without surrounding
+  // whitespace, so an object starts with its brace.
   if (!content.input.text.starts_with('{')) {
     return std::unexpected(make_error(
         ErrorCategory::protocol, "Anthropic tool_use input must be a JSON object"));
