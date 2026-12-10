@@ -1,5 +1,5 @@
-#include "kernel/transport/curl_global.hpp"
 #include "kernel/transport/curl_transport.hpp"
+#include "kernel/transport/transport.hpp"
 #include "loopback_server.hpp"
 
 #include <algorithm>
@@ -513,7 +513,9 @@ TEST_CASE("curl transport parses HTTP-date Retry-After values") {
   REQUIRE_FALSE(result);
   CHECK(result.error().category == ErrorCategory::rate_limit);
   REQUIRE(result.error().retry_after);
-  CHECK(*result.error().retry_after > std::chrono::hours{24});
+  // Newer libcurl versions clamp CURLINFO_RETRY_AFTER at 6 hours (21,600 s);
+  // >= 6 h accepts both clamped (8.23+) and unclamped (7.84+) releases.
+  CHECK(*result.error().retry_after >= std::chrono::hours{6});
   CHECK(body.empty());
 }
 
@@ -671,4 +673,101 @@ TEST_CASE("curl transport falls back to the response request ID on sink failure"
   CHECK(result.error().turn_id == scry::TurnId{9});
   CHECK(result.error().attempt == 4);
   CHECK(result.error().provider_request_id == "header-request");
+}
+
+TEST_CASE("curl transport recognizes all request-id spellings in arrival order") {
+  const std::string max_identifier(256, 'r');
+  const auto anthropic_wins = serve({
+      .headers = {{.name = "request-id", .value = "req-first"},
+                  {.name = "X-ReQuEsT-Id", .value = "req-second"},
+                  {.name = "Anthropic-Request-Id", .value = max_identifier},
+                  {.name = "trace-id", .value = "ignored-trace"}},
+      .body_chunks = {"ok"},
+  });
+  const auto [first_result, first_body] = perform_once(request(anthropic_wins.url()));
+  REQUIRE(first_result);
+  CHECK(first_result->provider_request_id == max_identifier);
+  CHECK(first_body == "ok");
+
+  const auto x_request_wins = serve({
+      .headers = {{.name = "anthropic-request-id", .value = "req-anthropic"},
+                  {.name = "X-Request-Id", .value = "req-x"}},
+      .body_chunks = {"ok"},
+  });
+  const auto [second_result, second_body] = perform_once(request(x_request_wins.url()));
+  REQUIRE(second_result);
+  CHECK(second_result->provider_request_id == "req-x");
+  CHECK(second_body == "ok");
+}
+
+TEST_CASE("curl transport rejects oversized request-id before delivering body") {
+  const std::string oversized(257, 'x');
+  const auto server = serve({
+      .headers = {{.name = "anthropic-request-id", .value = oversized}},
+      .body_chunks = {"must-not-reach-sink"},
+  });
+  std::size_t sink_calls{};
+  BodyChunkSink sink{[&sink_calls](std::string_view) -> scry::Status {
+    ++sink_calls;
+    return {};
+  }};
+
+  const auto result = perform_with(request(server.url()), sink);
+
+  REQUIRE_FALSE(result);
+  CHECK(result.error().category == ErrorCategory::protocol);
+  CHECK(sink_calls == 0);
+
+  const auto empty_body_server = serve({
+      .status = 204,
+      .headers = {{.name = "Request-Id", .value = oversized}},
+  });
+  const auto empty_result = perform_with(request(empty_body_server.url()), sink);
+
+  REQUIRE_FALSE(empty_result);
+  CHECK(empty_result.error().category == ErrorCategory::protocol);
+  CHECK(sink_calls == 0);
+}
+
+TEST_CASE("curl transport counts headers and body against max_response_bytes") {
+  constexpr std::string_view headers = "HTTP/1.1 200 OK\r\nContent-Length: 6\r\n\r\n";
+  constexpr std::string_view body_payload = "123456";
+  const LoopbackServer server{std::string{headers} + std::string{body_payload}};
+  auto bounded_request = request(server.url());
+  // Headers fit within the budget, and the body is smaller than the limit on
+  // its own, so only header + body exceeds max_response_bytes.
+  bounded_request.limits.max_response_bytes = headers.size() + 3;
+
+  const auto [result, body] = perform_once(bounded_request);
+
+  REQUIRE_FALSE(result);
+  CHECK(result.error().category == ErrorCategory::resource_limit);
+  CHECK(body.size() <= 3);
+}
+
+TEST_CASE("curl transport leaves Retry-After unset for absent, invalid, zero, and "
+          "past values") {
+  for (const auto value :
+       {std::optional<std::string_view>{},
+        std::optional<std::string_view>{"still-not-a-date"},
+        std::optional<std::string_view>{"0"},
+        std::optional<std::string_view>{"Thu, 01 Jan 1970 00:00:00 GMT"}}) {
+    CAPTURE(value);
+    std::vector<scry::HttpHeader> headers;
+    if (value) {
+      headers.push_back({.name = "Retry-After", .value = std::string{*value}});
+    }
+    const auto server = serve({
+        .status = 429,
+        .headers = std::move(headers),
+        .body_chunks = {"rate limited"},
+    });
+
+    const auto [result, body] = perform_once(request(server.url()));
+
+    REQUIRE_FALSE(result);
+    CHECK(result.error().category == ErrorCategory::rate_limit);
+    CHECK_FALSE(result.error().retry_after);
+    CHECK(body.empty());
+  }
 }
