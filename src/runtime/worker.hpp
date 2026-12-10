@@ -8,10 +8,10 @@
 
 #include <cstdint>
 #include <deque>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <scry/config.hpp>
-#include <scry/unique_function.hpp>
 #include <stop_token>
 #include <string_view>
 #include <vector>
@@ -23,9 +23,9 @@ namespace scry::detail {
 // them in so backoff and Retry-After scheduling are assertable to the
 // millisecond without waiting on a wall clock.
 struct WorkerTimeSource {
-  UniqueFunction<MachineTimePoint()> now{};
-  UniqueFunction<std::optional<WorkerCommand>(CommandQueue&, const std::stop_token&,
-                                              MachineTimePoint)>
+  std::move_only_function<MachineTimePoint()> now{};
+  std::move_only_function<std::optional<WorkerCommand>(
+      CommandQueue&, const std::stop_token&, MachineTimePoint)>
       wait_until{};
 };
 

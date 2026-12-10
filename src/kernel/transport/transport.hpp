@@ -3,10 +3,10 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <optional>
 #include <scry/config.hpp>
 #include <scry/error.hpp>
-#include <scry/unique_function.hpp>
 #include <stop_token>
 #include <string>
 #include <string_view>
@@ -36,7 +36,7 @@ struct TransportResult {
   std::string provider_request_id{};
 };
 
-using BodyChunkSink = UniqueFunction<Status(std::string_view)>;
+using BodyChunkSink = std::move_only_function<Status(std::string_view)>;
 
 class Transport {
 public:

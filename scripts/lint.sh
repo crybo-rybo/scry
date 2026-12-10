@@ -33,7 +33,7 @@ while IFS= read -r source; do kernel_sources+=("${source}"); done \
 # core headers, and no src/ header outside src/kernel/.
 if git grep -nE '#[[:space:]]*include[[:space:]]*[<"](scry|scrydantic|core|machine|provider|runtime)/' \
   -- 'src/kernel/' |
-  grep -vE '<scry/(config|error|turn_id|unique_function)\.hpp>' |
+  grep -vE '<scry/(config|error|turn_id)\.hpp>' |
   grep -vE '<scrydantic/(error|json)\.hpp>'; then
   echo "error: the kernel includes a header outside its boundary" >&2
   status=1

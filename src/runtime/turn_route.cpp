@@ -48,40 +48,10 @@ typed_call_limit_message(const std::string_view response_tool) {
 // the host side of the boundary.
 [[nodiscard]] std::optional<ToolRejection>
 consult_admission(ToolAdmissionCallback& hook, const ToolRequest& request) noexcept {
-  try {
-    return hook(request);
-  } catch (...) {
-    return ToolRejection{.model_message = std::string{handler_failed_message}};
-  }
+  return invoke_host_callable([&] { return hook(request); })
+      .value_or(std::optional{
+          ToolRejection{.model_message = std::string{handler_failed_message}}});
 }
-
-// Marks a route as running a callback, and on the way out performs the clear
-// that a disconnect made from inside that callback had to defer. It is a guard
-// rather than a statement after the call because a host callback may throw, and
-// the Harness has to stay valid on that path too.
-class InvocationGuard final {
-public:
-  InvocationGuard(bool& invoking, const bool& disconnected,
-                  TurnCallbacks& callbacks) noexcept
-      : invoking_(invoking), disconnected_(disconnected), callbacks_(callbacks) {
-    invoking_ = true;
-  }
-  InvocationGuard(const InvocationGuard&) = delete;
-  InvocationGuard(InvocationGuard&&) = delete;
-  InvocationGuard& operator=(const InvocationGuard&) = delete;
-  InvocationGuard& operator=(InvocationGuard&&) = delete;
-  ~InvocationGuard() {
-    invoking_ = false;
-    if (disconnected_) {
-      callbacks_ = TurnCallbacks{};
-    }
-  }
-
-private:
-  bool& invoking_;
-  const bool& disconnected_;
-  TurnCallbacks& callbacks_;
-};
 
 } // namespace
 
@@ -93,7 +63,6 @@ TurnRoute::TurnRoute(const TurnId turn_id, std::shared_ptr<std::atomic<bool>> ca
       commands_(std::move(commands)), conversation_(std::move(conversation)),
       tools_(std::move(options.tools)),
       max_tool_result_bytes_(options.max_tool_result_bytes),
-      max_conversation_bytes_(options.max_conversation_bytes),
       max_tool_calls_(options.max_tool_calls), callbacks_(std::move(options.callbacks)),
       validate_answer_(std::move(options.validate_answer)),
       response_tool_name_(std::move(options.response_tool_name)) {}
@@ -174,7 +143,15 @@ bool TurnRoute::has_callback(const WorkerEvent& event) const noexcept {
 }
 
 void TurnRoute::invoke(WorkerEvent& event) {
-  const InvocationGuard guard{invoking_, disconnected_, callbacks_};
+  invoking_ = true;
+  // Marks the route as running a callback, and on the way out clears callbacks
+  // if disconnect() was deferred from inside one (including when it throws).
+  const ScopeGuard guard{[this]() noexcept {
+    invoking_ = false;
+    if (disconnected_) {
+      callbacks_ = TurnCallbacks{};
+    }
+  }};
   std::visit(
       [this](auto& value) {
         using Event = std::decay_t<decltype(value)>;
@@ -341,16 +318,15 @@ TurnRoute::check_answer(const ToolCallBlock& call) {
   if (!validate_answer_) {
     return std::nullopt;
   }
-  Status verdict{};
-  try {
-    verdict = validate_answer_(call.arguments);
-  } catch (...) {
+  const auto verdict =
+      invoke_host_callable([&] { return validate_answer_(call.arguments); });
+  if (!verdict) {
     return error_result(call, handler_failed_message, max_tool_result_bytes_);
   }
-  if (verdict) {
+  if (*verdict) {
     return std::nullopt;
   }
-  const auto& published = verdict.error().model_message;
+  const auto& published = verdict->error().model_message;
   return error_result(
       call, published.empty() ? handler_failed_message : std::string_view{published},
       max_tool_result_bytes_);

@@ -2,8 +2,24 @@
 
 #include <memory>
 #include <scry/turn_id.hpp>
+#include <utility>
 
 namespace scry {
+
+namespace detail {
+
+/// Internal control interface implemented by TurnRoute.
+class TurnControl {
+public:
+  virtual ~TurnControl() = default;
+
+  [[nodiscard]] virtual bool finished() const noexcept = 0;
+  [[nodiscard]] virtual bool cancel() noexcept = 0;
+  [[nodiscard]] virtual bool disconnect() noexcept = 0;
+  virtual void detach() noexcept = 0;
+};
+
+} // namespace detail
 
 /// Move-only control handle for one accepted agentic exchange.
 ///
@@ -15,14 +31,29 @@ namespace scry {
 class Turn final {
 public:
   /// Detaches from the turn without cancelling it.
-  ~Turn();
+  ~Turn() {
+    if (const auto route = route_.lock()) {
+      route->detach();
+    }
+  }
 
   /// Moves attachment and cancellation control to another handle.
-  Turn(Turn&&) noexcept;
+  Turn(Turn&& other) noexcept
+      : id_(std::exchange(other.id_, TurnId{})), route_(std::move(other.route_)) {}
 
   /// Detaches from the current turn and takes another handle's attachment.
   /// @return This Turn handle.
-  Turn& operator=(Turn&&) noexcept;
+  Turn& operator=(Turn&& other) noexcept {
+    if (this == &other) {
+      return *this;
+    }
+    if (const auto route = route_.lock()) {
+      route->detach();
+    }
+    id_ = std::exchange(other.id_, TurnId{});
+    route_ = std::move(other.route_);
+    return *this;
+  }
 
   /// Turn handles are not copyable.
   Turn(const Turn&) = delete;
@@ -32,7 +63,7 @@ public:
 
   /// Returns the immutable identifier assigned when the turn was accepted.
   /// @return Accepted-turn identifier.
-  [[nodiscard]] TurnId id() const noexcept;
+  [[nodiscard]] TurnId id() const noexcept { return id_; }
 
   /// Reports whether this turn has reached its terminal outcome.
   ///
@@ -41,7 +72,10 @@ public:
   /// event when no on_finished was supplied. A moved-from handle and a handle whose
   /// Harness is gone both report true, so a poll loop always terminates.
   /// @return true when nothing more will be delivered for this turn.
-  [[nodiscard]] bool finished() const noexcept;
+  [[nodiscard]] bool finished() const noexcept {
+    const auto route = route_.lock();
+    return route == nullptr || route->finished();
+  }
 
   /// Requests cooperative cancellation.
   ///
@@ -52,7 +86,12 @@ public:
   /// cancellation was already requested, the turn was terminal, the handle is moved
   /// from, or the Harness is gone.
   /// @see disconnect()
-  bool cancel() noexcept;
+  bool cancel() noexcept {
+    if (const auto route = route_.lock()) {
+      return route->cancel();
+    }
+    return false;
+  }
 
   /// Clears every callback supplied to Harness::send() for this turn.
   ///
@@ -71,14 +110,19 @@ public:
   /// delivered its terminal outcome; false on a second call, on a finished turn, on a
   /// moved-from handle, and once the Harness is gone.
   /// @see cancel()
-  bool disconnect() noexcept;
+  bool disconnect() noexcept {
+    if (const auto route = route_.lock()) {
+      return route->disconnect();
+    }
+    return false;
+  }
 
 private:
-  class Impl;
+  Turn(TurnId id, std::weak_ptr<detail::TurnControl> route) noexcept
+      : id_(id), route_(std::move(route)) {}
 
-  explicit Turn(std::unique_ptr<Impl> impl) noexcept;
-
-  std::unique_ptr<Impl> impl_;
+  TurnId id_{};
+  std::weak_ptr<detail::TurnControl> route_{};
 
   friend class Harness;
 };

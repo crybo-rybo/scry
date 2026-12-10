@@ -9,20 +9,33 @@
 #include <cstddef>
 #include <cstdint>
 #include <deque>
+#include <functional>
 #include <limits>
 #include <memory>
 #include <optional>
 #include <scry/events.hpp>
-#include <scry/unique_function.hpp>
+#include <scry/turn.hpp>
 #include <string>
 #include <unordered_map>
+#include <utility>
 
 namespace scry::detail {
+
+template <typename Fn> class ScopeGuard final {
+public:
+  explicit ScopeGuard(Fn fn) noexcept : fn_(std::move(fn)) {}
+  ~ScopeGuard() { fn_(); }
+
+  ScopeGuard(const ScopeGuard&) = delete;
+  ScopeGuard& operator=(const ScopeGuard&) = delete;
+
+private:
+  Fn fn_;
+};
 
 struct TurnRouteOptions {
   FrozenToolEntries tools{};
   std::size_t max_tool_result_bytes{};
-  std::size_t max_conversation_bytes{};
   std::optional<std::uint32_t> max_tool_calls{};
   TurnCallbacks callbacks{};
   // A typed turn's answer check. It is not a callback: disconnecting leaves it in
@@ -33,19 +46,19 @@ struct TurnRouteOptions {
   std::string response_tool_name{};
 };
 
-class TurnRoute final {
+class TurnRoute final : public TurnControl {
 public:
   TurnRoute(TurnId turn_id, std::shared_ptr<std::atomic<bool>> cancelled,
             std::weak_ptr<CommandQueue> commands,
             std::shared_ptr<ConversationState> conversation, TurnRouteOptions options);
 
   [[nodiscard]] TurnId id() const noexcept;
-  [[nodiscard]] bool cancel() noexcept;
-  [[nodiscard]] bool disconnect() noexcept;
+  [[nodiscard]] bool cancel() noexcept override;
+  [[nodiscard]] bool disconnect() noexcept override;
 
-  void detach() noexcept;
+  void detach() noexcept override;
   [[nodiscard]] bool terminal() const noexcept;
-  [[nodiscard]] bool finished() const noexcept;
+  [[nodiscard]] bool finished() const noexcept override;
   void retire() noexcept;
 
   [[nodiscard]] bool has_callback(const WorkerEvent& event) const noexcept;
@@ -84,7 +97,6 @@ private:
   FrozenToolEntries tools_{};
   std::size_t max_tool_result_bytes_{};
   std::size_t remaining_exchange_bytes_{std::numeric_limits<std::size_t>::max()};
-  std::size_t max_conversation_bytes_{};
   // One per entry the pump retains for this route, released as it drops each.
   std::size_t pending_events_{};
   std::optional<std::uint32_t> max_tool_calls_{};
@@ -103,7 +115,7 @@ private:
   std::string response_tool_name_{};
 };
 
-using PumpClock = UniqueFunction<std::chrono::steady_clock::time_point()>;
+using PumpClock = std::move_only_function<std::chrono::steady_clock::time_point()>;
 
 class PumpState final {
 public:
@@ -132,9 +144,6 @@ private:
   [[nodiscard]] bool coalesce_pending_delta(const TextDeltaEvent& event,
                                             std::size_t accounted_bytes);
   void apply_terminal(TurnRoute& route, WorkerEvent& event);
-  [[nodiscard]] bool
-  conversation_limit_exceeded(const TurnRoute& route,
-                              const CompletionEvent& event) const noexcept;
   [[nodiscard]] bool deliver_one(std::size_t& callbacks_delivered);
   [[nodiscard]] bool has_deliverable() const noexcept;
   void release_entry(TurnRoute* route, const PendingCallback& entry);

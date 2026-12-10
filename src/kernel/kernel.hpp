@@ -16,8 +16,8 @@
 // for the kernel sources anyway.
 //
 // Kernel code may include only the standard library, libcurl, other kernel
-// headers, the public headers <scry/config.hpp>, <scry/error.hpp>,
-// <scry/turn_id.hpp>, and <scry/unique_function.hpp>, and Scrydantic's public
+// headers, the public headers <scry/config.hpp>, <scry/error.hpp>, and
+// <scry/turn_id.hpp>, and Scrydantic's public
 // C++23 JSON core headers <scrydantic/error.hpp> and <scrydantic/json.hpp>.
 // scripts/lint.sh checks that list.
 
