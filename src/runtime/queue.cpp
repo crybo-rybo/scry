@@ -154,14 +154,29 @@ bool EventQueue::push(WorkerEvent event, const std::size_t max_bytes_per_turn) {
   return true;
 }
 
-bool EventQueue::push_batch(std::vector<WorkerEvent> events,
-                            const std::size_t max_bytes_per_turn) {
+template <typename Event>
+bool EventQueue::push_batch_impl(std::vector<Event> events,
+                                 const std::size_t max_bytes_per_turn) {
   assert(!events.empty());
-  const auto turn_id = event_turn_id(events.front());
+  auto turn_of = [](const Event& event) noexcept -> TurnId {
+    if constexpr (std::is_same_v<Event, WorkerEvent>) {
+      return event_turn_id(event);
+    } else {
+      return event.turn_id;
+    }
+  };
+  auto bytes_of = [](const Event& event) noexcept -> std::size_t {
+    if constexpr (std::is_same_v<Event, WorkerEvent>) {
+      return event_payload_bytes(event);
+    } else {
+      return content_payload_bytes(event.call);
+    }
+  };
+  const auto turn_id = turn_of(events.front());
   std::size_t payload_bytes = 0;
   for (const auto& event : events) {
-    assert(event_turn_id(event) == turn_id);
-    payload_bytes = saturating_payload_add(payload_bytes, event_payload_bytes(event));
+    assert(turn_of(event) == turn_id);
+    payload_bytes = saturating_payload_add(payload_bytes, bytes_of(event));
   }
   {
     const std::scoped_lock lock{mutex_};
@@ -169,11 +184,21 @@ bool EventQueue::push_batch(std::vector<WorkerEvent> events,
       return false;
     }
     for (auto& event : events) {
-      values_.push_back(std::move(event));
+      values_.emplace_back(std::move(event));
     }
   }
   ready_.notify_one();
   return true;
+}
+
+bool EventQueue::push_batch(std::vector<WorkerEvent> events,
+                            const std::size_t max_bytes_per_turn) {
+  return push_batch_impl(std::move(events), max_bytes_per_turn);
+}
+
+bool EventQueue::push_batch(std::vector<ToolCallEvent> events,
+                            const std::size_t max_bytes_per_turn) {
+  return push_batch_impl(std::move(events), max_bytes_per_turn);
 }
 
 void EventQueue::release(const WorkerEvent& event) {
