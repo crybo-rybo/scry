@@ -37,6 +37,22 @@ DispatchedToolHandler to_dispatched_handler(ContextualToolHandler handler) {
       }};
 }
 
+DispatchedToolHandler reflected_handler(scrydantic::ToolFunction<> handler) {
+  if (!handler) {
+    return {};
+  }
+  return DispatchedToolHandler{
+      [inner = std::move(handler)](
+          const ToolCallContext&,
+          const scrydantic::Json& input) -> Result<scrydantic::Json> {
+        auto result = inner(std::string_view{input.text});
+        if (!result) {
+          return std::unexpected(tool_error(std::move(result.error())));
+        }
+        return std::move(*result);
+      }};
+}
+
 DispatchedToolHandler
 reflected_handler(scrydantic::ToolFunction<ToolCallContext> handler) {
   if (!handler) {
@@ -107,16 +123,46 @@ struct ToolManifest {
   return {};
 }
 
-// The one-entry batch a dynamic registration submits. ToolEntry is move-only, so
-// the vector cannot be brace-initialized.
+// Lowers one pre-bound Scrydantic tool into a ToolEntry.
+template <typename Context>
+[[nodiscard]] detail::ToolEntry to_tool_entry(scrydantic::BoundTool<Context> tool) {
+  return detail::ToolEntry{
+      .definition =
+          ToolDefinition{
+              .name = std::move(tool.name),
+              .description = std::move(tool.description),
+              .input_schema = std::move(tool.input_schema),
+          },
+      .handler = detail::reflected_handler(std::move(tool.invoke)),
+  };
+}
+
+// Lowers a batch of pre-bound Scrydantic tools into ToolEntries.
+template <typename Context>
+[[nodiscard]] std::vector<detail::ToolEntry>
+to_tool_entries(std::vector<scrydantic::BoundTool<Context>> tools) {
+  std::vector<detail::ToolEntry> entries{};
+  entries.reserve(tools.size());
+  for (auto& tool : tools) {
+    entries.push_back(to_tool_entry(std::move(tool)));
+  }
+  return entries;
+}
+
+// The one-entry batch a single-tool registration submits. ToolEntry is move-only,
+// so the vector cannot be brace-initialized.
+[[nodiscard]] std::vector<detail::ToolEntry> single_entry(detail::ToolEntry entry) {
+  std::vector<detail::ToolEntry> entries{};
+  entries.push_back(std::move(entry));
+  return entries;
+}
+
 [[nodiscard]] std::vector<detail::ToolEntry>
 single_entry(ToolDefinition definition, detail::DispatchedToolHandler handler) {
-  std::vector<detail::ToolEntry> entries{};
-  entries.push_back(detail::ToolEntry{
+  return single_entry(detail::ToolEntry{
       .definition = std::move(definition),
       .handler = std::move(handler),
   });
-  return entries;
 }
 
 } // namespace
@@ -190,22 +236,26 @@ Status ToolRegistry::add_dynamic(ToolDefinition definition,
                               detail::to_dispatched_handler(std::move(handler))));
 }
 
-Status
-ToolRegistry::add_reflected(std::vector<scrydantic::BoundTool<ToolCallContext>> tools) {
-  std::vector<detail::ToolEntry> entries{};
-  entries.reserve(tools.size());
-  for (auto& tool : tools) {
-    entries.push_back(detail::ToolEntry{
-        .definition =
-            ToolDefinition{
-                .name = std::move(tool.name),
-                .description = std::move(tool.description),
-                .input_schema = std::move(tool.input_schema),
-            },
-        .handler = detail::reflected_handler(std::move(tool.invoke)),
-    });
-  }
-  return add_all(std::move(entries));
+Status ToolRegistry::add(scrydantic::BoundTool<>&& tool) {
+  return add_all(single_entry(to_tool_entry(std::move(tool))));
+}
+
+Status ToolRegistry::add(std::vector<scrydantic::BoundTool<>>&& tools) {
+  return add_all(to_tool_entries(std::move(tools)));
+}
+
+Status ToolRegistry::add(scrydantic::ToolSet<>&& set) { return add(set.release()); }
+
+Status ToolRegistry::add(scrydantic::BoundTool<ToolCallContext>&& tool) {
+  return add_all(single_entry(to_tool_entry(std::move(tool))));
+}
+
+Status ToolRegistry::add(std::vector<scrydantic::BoundTool<ToolCallContext>>&& tools) {
+  return add_all(to_tool_entries(std::move(tools)));
+}
+
+Status ToolRegistry::add(scrydantic::ToolSet<ToolCallContext>&& set) {
+  return add(set.release());
 }
 
 Status ToolRegistry::add_all(std::vector<detail::ToolEntry> entries) {

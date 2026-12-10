@@ -225,8 +225,7 @@ struct LookupResult {
       },
       [](LookupArguments arguments) -> scrydantic::Result<LookupResult> {
         if (arguments.name != "scry") {
-          return std::unexpected(
-              scrydantic::tool_error("only the name scry has a code"));
+          return scrydantic::fail("only the name scry has a code");
         }
         return LookupResult{.code = std::string{lookup_code}};
       });
