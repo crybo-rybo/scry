@@ -6,7 +6,7 @@ struct Arguments {
 
 void register_tool(scry::ToolRegistry& registry) {
   // Scrydantic calls a handler as const, so state it changes lives outside it. An
-  // add_dynamic() handler is Scry's own UniqueFunction and may be mutable.
+  // add_dynamic() handler is a std::move_only_function and may be mutable.
   const auto status = registry.add<Arguments>(
       {
           .name = "mutable_handler",

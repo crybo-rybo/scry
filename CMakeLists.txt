@@ -166,14 +166,12 @@ add_library(
     src/provider/anthropic.cpp
     src/provider/openai.cpp
     src/runtime/config.cpp
-    src/runtime/conversation.cpp
     src/runtime/conversation_persistence.cpp
     src/runtime/harness.cpp
     src/runtime/pump.cpp
     src/runtime/queue.cpp
     src/runtime/tool_dispatch.cpp
     src/runtime/tool_registry.cpp
-    src/runtime/turn.cpp
     src/runtime/turn_route.cpp
     src/runtime/worker.cpp
 )
@@ -222,7 +220,6 @@ set(
   include/scry/tool_registry.hpp
   include/scry/turn.hpp
   include/scry/turn_id.hpp
-  include/scry/unique_function.hpp
 )
 target_sources(
   scry

@@ -22,10 +22,34 @@ namespace {
 
 constexpr std::uint64_t conversation_document_version = 1;
 
-// The persisted document. Its members have no initializers, so decoding requires
-// each of them; unknown members are rejected at every level.
-struct ConversationDocument {
-  std::vector<Message> messages;
+// Private wire structs without default initializers, so scrydantic::decode()
+// requires every member at every level and rejects unknown members.
+struct[[= scrydantic::tag{"text"}]] WireTextBlock {
+  std::string text;
+};
+
+struct[[= scrydantic::tag{"tool_call"}]] WireToolCallBlock {
+  std::string id;
+  std::string name;
+  scrydantic::Json arguments;
+};
+
+struct[[= scrydantic::tag{"tool_result"}]] WireToolResultBlock {
+  std::string tool_call_id;
+  scrydantic::Json result;
+  bool is_error;
+};
+
+using WireContentBlock =
+    std::variant<WireTextBlock, WireToolCallBlock, WireToolResultBlock>;
+
+struct WireMessage {
+  Role role;
+  std::vector<WireContentBlock> content;
+};
+
+struct WireDocument {
+  std::vector<WireMessage> messages;
   std::string system_prompt;
   std::uint64_t version;
 };
@@ -39,7 +63,7 @@ struct ConversationDocumentView {
 
 // Read before the document itself, so a document from another version reports its
 // version rather than whatever shape difference it has from this one.
-struct[[= scrydantic::ignore_unknown]] ConversationDocumentHeader {
+struct[[= scrydantic::ignore_unknown]] WireDocumentHeader {
   std::uint64_t version;
 };
 
@@ -52,105 +76,59 @@ struct[[= scrydantic::ignore_unknown]] ConversationDocumentHeader {
       detail::describe_codec_failure("Conversation document", error));
 }
 
-// ---- Completeness and canonical payloads ------------------------------------
+// ---- Wire conversion and canonical payloads ----------------------------------
 
-// The codec reads a member that has an initializer as optional, and every member
-// of the public message model has one, so it accepts a message or block that
-// omits one. Unknown members are already rejected, so this finds the declared
-// members the document left out. `path` is relative to the document root, as a
-// codec failure's is.
-template <typename Type>
-[[nodiscard]] Status require_members(const scrydantic::JsonView& object,
-                                     const std::string& path) {
-  for (const std::string_view key : scrydantic::keys_v<Type>) {
-    if (!object.find(key).has_value()) {
-      return std::unexpected(invalid_document("Conversation document at $" + path +
-                                              "." + std::string{key} +
-                                              " is a required member"));
-    }
-  }
-  return {};
+[[nodiscard]] Result<ContentBlock> to_content_block(WireContentBlock block) {
+  return std::visit(
+      []<typename Block>(Block& value) -> Result<ContentBlock> {
+        if constexpr (std::is_same_v<Block, WireTextBlock>) {
+          return ContentBlock{TextBlock{.text = std::move(value.text)}};
+        } else if constexpr (std::is_same_v<Block, WireToolCallBlock>) {
+          auto arguments = detail::canonicalize_json(
+              value.arguments, ErrorCategory::invalid_config,
+              "Tool-call block field 'arguments' must be valid JSON");
+          if (!arguments) {
+            return std::unexpected(std::move(arguments.error()));
+          }
+          return ContentBlock{ToolCallBlock{
+              .id = std::move(value.id),
+              .name = std::move(value.name),
+              .arguments = std::move(*arguments),
+          }};
+        } else {
+          auto result = detail::canonicalize_json(
+              value.result, ErrorCategory::invalid_config,
+              "Tool-result block field 'result' must be valid JSON");
+          if (!result) {
+            return std::unexpected(std::move(result.error()));
+          }
+          return ContentBlock{ToolResultBlock{
+              .tool_call_id = std::move(value.tool_call_id),
+              .result = std::move(*result),
+              .is_error = value.is_error,
+          }};
+        }
+      },
+      block);
 }
 
-// The messages were decoded from the same view, so every value the walk below
-// looks up is there; one that is not is reported rather than assumed.
-[[nodiscard]] Error mismatched_document(const std::string& path) {
-  return invalid_document("Conversation document at $" + path +
-                          " does not match its decoded value");
-}
-
-// Scrydantic decodes Json members verbatim from their source slice, while the
-// committed message model guarantees canonical JSON for tool arguments and
-// results, so those are rewritten from the already-parsed view without
-// re-parsing.
-[[nodiscard]] Status canonicalize_member(const scrydantic::JsonView& block,
-                                         const std::string_view key,
-                                         const std::string& path,
-                                         scrydantic::Json& payload) {
-  const auto value = block.find(key);
-  if (!value) {
-    return std::unexpected(mismatched_document(path + "." + std::string{key}));
-  }
-  payload = value->to_json();
-  return {};
-}
-
-[[nodiscard]] Status complete_message(const scrydantic::JsonView& value,
-                                      Message& message, const std::string& path) {
-  if (auto status = require_members<Message>(value, path); !status) {
-    return status;
-  }
-  const auto content = value.find("content");
-  if (!content) {
-    return std::unexpected(mismatched_document(path + ".content"));
-  }
-  for (std::size_t index = 0; index < message.content.size(); ++index) {
-    const auto block_path = path + ".content[" + std::to_string(index) + "]";
-    const auto block_view = content->at(index);
-    if (!block_view) {
-      return std::unexpected(mismatched_document(block_path));
+[[nodiscard]] Result<std::vector<Message>>
+to_messages(std::vector<WireMessage> wire_messages) {
+  std::vector<Message> messages;
+  messages.reserve(wire_messages.size());
+  for (auto& wire : wire_messages) {
+    Message message{.role = wire.role};
+    message.content.reserve(wire.content.size());
+    for (auto& wire_block : wire.content) {
+      auto block = to_content_block(std::move(wire_block));
+      if (!block) {
+        return std::unexpected(std::move(block.error()));
+      }
+      message.content.push_back(std::move(*block));
     }
-    auto& block = message.content[index];
-    auto status = std::visit(
-        [&]<typename Block>(const Block&) {
-          return require_members<Block>(*block_view, block_path);
-        },
-        block);
-    if (!status) {
-      return status;
-    }
-    if (auto* call = std::get_if<ToolCallBlock>(&block)) {
-      status =
-          canonicalize_member(*block_view, "arguments", block_path, call->arguments);
-    } else if (auto* result = std::get_if<ToolResultBlock>(&block)) {
-      status = canonicalize_member(*block_view, "result", block_path, result->result);
-    }
-    if (!status) {
-      return status;
-    }
+    messages.push_back(std::move(message));
   }
-  return {};
-}
-
-// Requires every declared member and rewrites each JSON payload canonically, in
-// the one walk of the view beside the messages decoded from it.
-[[nodiscard]] Status complete_messages(const scrydantic::JsonView& root,
-                                       std::vector<Message>& messages) {
-  const auto values = root.find("messages");
-  if (!values) {
-    return std::unexpected(mismatched_document(".messages"));
-  }
-  for (std::size_t index = 0; index < messages.size(); ++index) {
-    const auto path = ".messages[" + std::to_string(index) + "]";
-    const auto value = values->at(index);
-    if (!value) {
-      return std::unexpected(mismatched_document(path));
-    }
-    if (auto status = complete_message(*value, messages[index], path); !status) {
-      return status;
-    }
-  }
-  return {};
+  return messages;
 }
 
 // ---- Semantic rules ----------------------------------------------------------
@@ -222,6 +200,42 @@ template <typename Type>
 
 } // namespace
 
+Conversation::Conversation(std::shared_ptr<Impl> impl) noexcept
+    : impl_(std::move(impl)) {}
+
+Conversation::~Conversation() = default;
+Conversation::Conversation(Conversation&&) noexcept = default;
+Conversation& Conversation::operator=(Conversation&&) noexcept = default;
+
+// No ConversationConfig is rejected today; see the create() contract in
+// include/scry/conversation.hpp before adding a check here.
+Result<Conversation> Conversation::create(ConversationConfig config) {
+  auto impl = std::make_shared<Impl>();
+  impl->payload_bytes = config.system_prompt.size();
+  impl->config = std::move(config);
+  return Conversation{std::move(impl)};
+}
+
+bool Conversation::empty() const noexcept {
+  return impl_ == nullptr || impl_->messages->empty();
+}
+
+std::size_t Conversation::message_count() const noexcept {
+  return impl_ == nullptr ? 0 : impl_->messages->size();
+}
+
+const std::vector<Message>& Conversation::messages() const noexcept {
+  static const std::vector<Message> none{};
+  return impl_ == nullptr ? none : *impl_->messages;
+}
+
+const std::string& Conversation::system_prompt() const noexcept {
+  static const std::string none{};
+  return impl_ == nullptr ? none : impl_->config.system_prompt;
+}
+
+bool Conversation::busy() const noexcept { return impl_ != nullptr && impl_->busy; }
+
 Result<scrydantic::Json> Conversation::to_json() const {
   if (impl_ == nullptr) {
     return std::unexpected(
@@ -246,7 +260,7 @@ Result<Conversation> Conversation::from_json(const scrydantic::Json& json) {
   if (!root) {
     return std::unexpected(invalid_document(root.error()));
   }
-  auto header = scrydantic::decode<ConversationDocumentHeader>(*root);
+  auto header = scrydantic::decode<WireDocumentHeader>(*root);
   if (!header) {
     return std::unexpected(invalid_document(header.error()));
   }
@@ -254,14 +268,15 @@ Result<Conversation> Conversation::from_json(const scrydantic::Json& json) {
     return std::unexpected(
         invalid_document("Conversation document version is not supported"));
   }
-  auto document = scrydantic::decode<ConversationDocument>(*root);
+  auto document = scrydantic::decode<WireDocument>(*root);
   if (!document) {
     return std::unexpected(invalid_document(document.error()));
   }
-  if (auto status = complete_messages(*root, document->messages); !status) {
-    return std::unexpected(std::move(status.error()));
+  auto messages = to_messages(std::move(document->messages));
+  if (!messages) {
+    return std::unexpected(std::move(messages.error()));
   }
-  if (auto status = validate_messages(document->messages); !status) {
+  if (auto status = validate_messages(*messages); !status) {
     return std::unexpected(std::move(status.error()));
   }
 
@@ -270,11 +285,11 @@ Result<Conversation> Conversation::from_json(const scrydantic::Json& json) {
   // Every counted byte is resident in the parsed document, so the sum cannot
   // overflow; saturation only keeps the arithmetic obviously total.
   impl->payload_bytes = impl->config.system_prompt.size();
-  for (const auto& message : document->messages) {
+  for (const auto& message : *messages) {
     impl->payload_bytes = detail::saturating_payload_add(
         impl->payload_bytes, detail::message_payload_bytes(message));
   }
-  *impl->messages = std::move(document->messages);
+  *impl->messages = std::move(*messages);
   return Conversation{std::move(impl)};
 }
 

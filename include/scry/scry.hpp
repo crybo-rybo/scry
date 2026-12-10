@@ -15,6 +15,5 @@
 #include <scry/tool_registry.hpp>
 #include <scry/turn.hpp>
 #include <scry/turn_id.hpp>
-#include <scry/unique_function.hpp>
 #include <scry/version.hpp>
 #include <scrydantic/scrydantic.hpp>
