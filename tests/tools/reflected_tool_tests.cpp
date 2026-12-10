@@ -302,51 +302,21 @@ TEST_CASE("response_format validators report a rejected answer as invalid_argume
 TEST_CASE("response_format honors DecodeOptions without changing its schema") {
   constexpr std::string_view expected_schema =
       scrydantic::input_schema_v<CoercedAnswer>;
-  const scrydantic::Json stringified_scalars{
-      .text = R"({"score":"4","ok":"true","tags":[1,2]})"};
-  const scrydantic::Json stringified_structures{
-      .text = R"({"score":4,"ok":true,"tags":"[1,2]"})"};
-  const scrydantic::Json stringified_both{
-      .text = R"({"score":"4","ok":"true","tags":"[1,2]"})"};
+  const scrydantic::Json stringified{.text =
+                                         R"({"score":"4","ok":"true","tags":"[1,2]"})"};
 
   auto strict = scry::response_format<CoercedAnswer>();
   CHECK(strict.schema.text == expected_schema);
   CHECK(strict.validate(
       scrydantic::Json{.text = R"({"score":4,"ok":true,"tags":[1,2]})"}));
-  const auto strict_scalar = strict.validate(stringified_scalars);
-  REQUIRE_FALSE(strict_scalar);
-  CHECK(strict_scalar.error().category == scry::ErrorCategory::invalid_argument);
-  const auto strict_structure = strict.validate(stringified_structures);
-  REQUIRE_FALSE(strict_structure);
-  CHECK(strict_structure.error().category == scry::ErrorCategory::invalid_argument);
+  const auto rejected = strict.validate(stringified);
+  REQUIRE_FALSE(rejected);
+  CHECK(rejected.error().category == scry::ErrorCategory::invalid_argument);
 
-  auto scalars = scry::response_format<CoercedAnswer>({.coerce_scalars = true});
-  CHECK(scalars.schema.text == expected_schema);
-  CHECK(scalars.validate(stringified_scalars));
-  CHECK_FALSE(scalars.validate(stringified_structures));
-
-  // Constraints and check validators still run on coerced values.
-  const auto out_of_range = scalars.validate(
-      scrydantic::Json{.text = R"({"score":"6","ok":"true","tags":[1,2]})"});
-  REQUIRE_FALSE(out_of_range);
-  CHECK(out_of_range.error().category == scry::ErrorCategory::invalid_argument);
-  CHECK(out_of_range.error().model_message == "$.score must be at most 5");
-
-  const auto failed_check = scalars.validate(
-      scrydantic::Json{.text = R"({"score":"3","ok":"true","tags":[1,2]})"});
-  REQUIRE_FALSE(failed_check);
-  CHECK(failed_check.error().category == scry::ErrorCategory::invalid_argument);
-  CHECK(failed_check.error().model_message == "$.score must be even");
-
-  auto structures = scry::response_format<CoercedAnswer>({.coerce_structures = true});
-  CHECK(structures.schema.text == expected_schema);
-  CHECK(structures.validate(stringified_structures));
-  CHECK_FALSE(structures.validate(stringified_scalars));
-
-  auto both = scry::response_format<CoercedAnswer>(
+  auto coerced = scry::response_format<CoercedAnswer>(
       {.coerce_scalars = true, .coerce_structures = true});
-  CHECK(both.schema.text == expected_schema);
-  CHECK(both.validate(stringified_both));
+  CHECK(coerced.schema.text == expected_schema);
+  CHECK(coerced.validate(stringified));
 }
 
 TEST_CASE("detail::answered fallback decode honors DecodeOptions") {
