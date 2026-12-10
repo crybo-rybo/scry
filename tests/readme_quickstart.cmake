@@ -5,30 +5,27 @@
 file(READ "${README}" readme)
 file(READ "${EXAMPLE}" example)
 
-set(marker "<!-- examples/quickstart.cpp -->")
-string(FIND "${readme}" "${marker}" marker_at)
-if(marker_at EQUAL -1)
-  message(FATAL_ERROR "README.md has no '${marker}' marker")
+if(NOT readme MATCHES "<!-- examples/quickstart\\.cpp -->\r?\n```cpp\n")
+  message(
+    FATAL_ERROR
+    "README.md has no ```cpp block after '<!-- examples/quickstart.cpp -->'"
+  )
 endif()
-string(SUBSTRING "${readme}" ${marker_at} -1 readme)
-
-set(fence_open "```cpp\n")
-string(FIND "${readme}" "${fence_open}" open_at)
-if(open_at EQUAL -1)
-  message(FATAL_ERROR "README.md has no ```cpp block after the quickstart marker")
-endif()
-string(LENGTH "${fence_open}" fence_open_length)
-math(EXPR body_at "${open_at} + ${fence_open_length}")
-string(SUBSTRING "${readme}" ${body_at} -1 readme)
-
-string(FIND "${readme}" "\n```" close_at)
-if(close_at EQUAL -1)
+string(
+  REGEX REPLACE
+  "^.*<!-- examples/quickstart\\.cpp -->\r?\n```cpp\n"
+  ""
+  block
+  "${readme}"
+)
+if(NOT block MATCHES "\n```(\r?\n|$)")
   message(FATAL_ERROR "README.md's quickstart block is not closed")
 endif()
-math(EXPR body_length "${close_at} + 1")
-string(SUBSTRING "${readme}" 0 ${body_length} block)
+string(REGEX REPLACE "\n```(\r?\n.*|$)" "\n" block "${block}")
 
 if(NOT block STREQUAL example)
-  message(FATAL_ERROR
-    "README.md's quickstart block differs from ${EXAMPLE}. Copy the file into the block.")
+  message(
+    FATAL_ERROR
+    "README.md's quickstart block differs from ${EXAMPLE}. Copy the file into the block."
+  )
 endif()
